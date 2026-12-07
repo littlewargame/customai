@@ -30,6 +30,225 @@ var SEVEN_CONFIG = {
   debug: false, debugInterval: 10
 };
 
+// Four-connected traversal has the same reachability as the engine's grid:
+// a diagonal step requires both adjacent orthogonal cells to be open.
+function checkOpeningWall(mine,worker) {
+  const origin=mine.getBuildPosition(), width=scope.getMapWidth(), height=scope.getMapHeight();
+  if(width*height>150000) return null;
+  const stride=width+2, index=(x,y)=>y*stride+x;
+  const grid=new Uint8Array(stride*(height+2)), visits=new Int32Array(grid.length);
+  const queue=new Int32Array(grid.length), directions=[1,-1,stride,-stride];
+  const parent=new Int32Array(grid.length); let stamp=0;
+  for(let y=1;y<=height;y++) for(let x=1;x<=width;x++) grid[index(x,y)]=scope.positionIsPathable(x,y);
+  const open=(i,wide)=>grid[i] && (!wide || (grid[i+1] && grid[i+stride] && grid[i+stride+1]));
+  function nearest(x,y,accept) {
+    let best=0,score=Infinity;
+    for(let i=0;i<grid.length;i++) if(accept(i)){
+      const d=(i%stride-x)**2+(Math.floor(i/stride)-y)**2;
+      if(d<score){best=i;score=d;}
+    }
+    return best;
+  }
+  function flood(from,wide,target) {
+    stamp++;
+    if(!from || !open(from,wide))return false;
+    let end=1; queue[0]=from; visits[from]=stamp;
+    for(let j=0;j<end;j++) {
+      if(queue[j]===target)return true;
+      for(const step of directions){
+        const next=queue[j]+step;
+        if(visits[next]!==stamp && open(next,wide)){queue[end++]=next;visits[next]=stamp;parent[next]=queue[j];}
+      }
+    }
+    return false;
+  }
+  const main=nearest(home.x,home.y,i=>open(i,true));
+  flood(main,true,0);
+  const field=nearest(width/2,height/2,i=>visits[i]===stamp && open(i,true));
+  if(!field || !main || field===main)return null;
+  const approaches=enemyStarts.map(p=>nearest(p.x,p.y,i=>grid[i]));
+  if(!approaches.length)return null;
+  const enemyExits=enemyStarts.map(p=>nearest(p.x,p.y,i=>open(i,true)));
+  const sizes=['house','barracks','castle'].map(type=>scope.getTypeFieldValue(type,'size'));
+  const cache=new Map(), mineX=origin.x+1,mineY=origin.y+1;
+  const mineLevel=scope.getHeightLevel(mineX,mineY);
+  function pad(x,y,type,size){
+    const key=type+','+x+','+y;
+    if(cache.has(key))return cache.get(key);
+    let result=null;
+    if(x>=2 && y>=2 && x+size<=width && y+size<=height && scope.canBuildAt(x,y,type)){
+      const cells=[];
+      for(let dx=0;dx<size;dx++)for(let dy=0;dy<size;dy++)cells.push(index(x+dx,y+dy));
+      if(cells.every(i=>grid[i]))result={x,y,size,cells};
+    }
+    cache.set(key,result);return result;
+  }
+  function touching(b,type,size){
+    const pads=[];
+    function add(x,y){const p=pad(x,y,type,size);if(p)pads.push(p);}
+    for(let d=1-size;d<b.size;d++){
+      add(b.x+d,b.y-size);add(b.x+d,b.y+b.size);
+      add(b.x-size,b.y+d);add(b.x+b.size,b.y+d);
+    }
+    return pads;
+  }
+  const bounds=Math.ceil(scope.getMineDistance()+4+sizes[2]);
+  const castles=[];
+  for(let x=mineX-bounds;x<=mineX+bounds;x++)for(let y=mineY-bounds;y<=mineY+bounds;y++){
+    const cx=x+(sizes[2]-1)/2,cy=y+(sizes[2]-1)/2;
+    const gap=Math.hypot(cx-mineX,cy-mineY);
+    if(gap>scope.getMineDistance()+4 || scope.getHeightLevel(cx,cy)!==mineLevel)continue;
+    const c=pad(x,y,'castle',sizes[2]);if(c)castles.push({...c,gap,cx,cy});
+  }
+  castles.sort((a,b)=>a.gap-b.gap || dist(a,home)-dist(b,home));
+  // Test full walls first. In the second pass the only extra opening allowed
+  // is on the mine side of the wall, at any distance from the mine.
+  for(const kind of ['full','one-side']){
+   let best=null,bestCost=-1,bestGap=Infinity;
+   for(const c of castles){
+    // Castle sites are ordered by mining distance. Rank walls at the closest viable distance.
+    if(c.gap>bestGap)break;
+    const lane=[],vx=mineX-c.cx,vy=mineY-c.cy;
+    for(let x=Math.max(1,Math.min(c.x,mineX)-2);x<=Math.min(width,Math.max(c.x+c.size,mineX)+2);x++)
+      for(let y=Math.max(1,Math.min(c.y,mineY)-2);y<=Math.min(height,Math.max(c.y+c.size,mineY)+2);y++){
+        const t=((x-c.cx)*vx+(y-c.cy)*vy)/(c.gap*c.gap),i=index(x,y);
+        if(grid[i]&&t>0&&t<1&&Math.hypot(x-c.cx-t*vx,y-c.cy-t*vy)<=1.5)lane.push(i);
+      }
+    // Reserve all open ground across the facing edges, including the existing
+    // three-tile mining lane. A legal building footprint can still block mining.
+    const back=[];
+    if(kind==='one-side'){
+      // Temporarily close only the mine-facing exit to the map edge. A Wolf
+      // reaching the main even then can still enter around the building side.
+      const scale=Math.max(Math.abs(vx),Math.abs(vy));
+      for(let step=1;;step++){
+        const x=Math.round(mineX+step*vx/scale),y=Math.round(mineY+step*vy/scale);
+        if(x<1||x>width||y<1||y>height)break;
+        const i=index(x,y);if(grid[i])back.push(i);
+      }
+    }    const haul=new Set(lane);
+    const right=c.x+c.size-1,bottom=c.y+c.size-1;
+    const mx0=origin.x,my0=origin.y,mx1=mx0+2,my1=my0+2;
+    function reserve(x0,x1,y0,y1){
+      for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)haul.add(index(x,y));
+    }
+    if(right<mx0 || mx1<c.x)
+      reserve(Math.min(right,mx1)+1,Math.max(c.x,mx0)-1,Math.max(c.y,my0),Math.min(bottom,my1));
+    if(bottom<my0 || my1<c.y)
+      reserve(Math.max(c.x,mx0),Math.min(right,mx1),Math.min(bottom,my1)+1,Math.max(c.y,my0)-1);
+    // Generate all legal adjoining pads on the original terrain, before masking.
+    const pairs=touching(c,'barracks',sizes[1]).map(b=>({b,houses:touching(b,'house',sizes[0]).filter(h=>
+      h.x+h.size<=c.x||h.y+h.size<=c.y||c.x+c.size<=h.x||c.y+c.size<=h.y)}));
+    for(const {b,houses} of pairs){
+      if(b.cells.some(i=>haul.has(i)))continue;
+      const blocked=new Set([...c.cells,...b.cells,...lane,...back]);
+      for(const i of blocked)grid[i]=0;
+      // Any House that misses an existing bypass leaves that exact path open.
+      const bypass=new Set();
+      if(flood(main,false,field))for(let i=field;i!==main;i=parent[i])bypass.add(i);
+      for(const h of houses){
+        if(h.cells.some(i=>haul.has(i)))continue;
+        if(bypass.size&&!h.cells.some(i=>bypass.has(i)))continue;
+        for(const i of h.cells)grid[i]=0;
+        const leaks=flood(main,false,field)||approaches.some(i=>visits[i]===stamp);
+        const pockets=[];
+        if(!leaks)for(let dx=-1;dx<=b.size;dx++)for(let dy=-1;dy<=b.size;dy++){
+          const i=index(b.x+dx,b.y+dy);if(grid[i]&&visits[i]===stamp)pockets.push(i);
+        }
+        if(pockets.length>=2){
+          // Save firing tiles from the home flood while the crossing is closed.
+          const cover=[];
+          const crossing={x:(c.cx+mineX)/2-.5,y:(c.cy+mineY)/2-.5};
+          for(let x=Math.floor(crossing.x)-6;x<=crossing.x+7;x++)for(let y=Math.floor(crossing.y)-6;y<=crossing.y+7;y++){
+            const cell=index(x,y),p={x:x-.5,y:y-.5};
+            if(visits[cell]===stamp && grid[cell] && !haul.has(cell) && dist(p,crossing)<=5.3)
+              cover.push(p);
+          }
+          const barracksX=b.x+.5,barracksY=b.y+.5;
+          cover.sort((a,b)=>Math.abs(dist(a,crossing)-3.8)-Math.abs(dist(b,crossing)-3.8) ||
+            dist(a,{x:barracksX,y:barracksY})-dist(b,{x:barracksX,y:barracksY}) || a.x-b.x || a.y-b.y);
+          const unmask=cells=>{
+            for(const i of cells)if(!c.cells.includes(i)&&!b.cells.includes(i)&&!h.cells.includes(i))grid[i]=1;
+          };
+          unmask(back);
+          for(const i of lane)if(!c.cells.includes(i)&&!b.cells.includes(i)&&!h.cells.includes(i))grid[i]=1;
+          flood(main,true,0);
+          // A complete 2x2 footprint must fit inside the worker crossing and
+          // share the connected wide route from our main to the enemy approach.
+          const wide=visits[field]===stamp && enemyExits.every(i=>visits[i]===stamp) &&
+            lane.some(i=>visits[i]===stamp && [i,i+1,i+stride,i+stride+1].every(j=>haul.has(j)&&grid[j]));
+          flood(main,false,0);
+          const open=approaches.every(i=>visits[i]===stamp);
+          // Among legal walls prefer the longest Wolf route from the nearest enemy approach.
+          let cost=Infinity;
+          if(wide&&open)for(const enemy of approaches){
+            let steps=0;
+            for(let i=enemy;i!==main;i=parent[i])steps++;
+            cost=Math.min(cost,steps);
+          }
+          for(const i of back)grid[i]=0;
+          for(const i of lane)grid[i]=0;
+          if(wide&&open&&cost>bestCost){
+            const edge=reachableFrom(worker,h.x-1,h.y-1);
+            if(edge&&dist(edge,h)<=4){
+              const xy=p=>({x:p.x,y:p.y}),i=pockets[0];
+              bestGap=c.gap;
+              bestCost=cost;
+              best={kind,cost,cover,House:xy(h),Barracks:xy(b),Castle:xy(c),pocket:{x:i%stride-.5,y:Math.floor(i/stride)-.5}};
+            }
+          }
+        }
+        for(const i of h.cells)if(!blocked.has(i))grid[i]=1;
+      }
+      for(const i of blocked)grid[i]=1;
+    }
+   }
+   if(best)return best;
+  }
+  return null;
+}
+
+// Even without a wall, give the builder a concrete footprint to reveal.
+function openingCastleSpot(mine,worker,skip) {
+  const p=pos(mine),size=scope.getTypeFieldValue('castle','size'),level=scope.getHeightLevel(p.x,p.y);
+  let best=null,score=Infinity;
+  const radius=Math.ceil(scope.getMineDistance())+7;
+  for(let x=Math.max(2,Math.floor(p.x)-radius);x<=Math.min(scope.getMapWidth()-size,Math.ceil(p.x)+radius);x++){
+    for(let y=Math.max(2,Math.floor(p.y)-radius);y<=Math.min(scope.getMapHeight()-size,Math.ceil(p.y)+radius);y++){
+      const center={x:x-1+size/2,y:y-1+size/2},d=dist(center,p);
+      const rank=d+.04*dist(center,home);
+      if(rank>=score || skip?.has(x+','+y) || scope.getHeightLevel(center.x,center.y)!==level ||
+         !scope.canBuildAt(x,y,'castle') || crowdsRamp(x,y,size))continue;
+      const edge=reachableFrom(worker,x-1,y-1),mineEdge=reachableFrom(worker,p.x,p.y);
+      if(!edge||dist(edge,{x,y})>4||!mineEdge||dist(mineEdge,p)>4)continue;
+      const walk=scope.getGroundDistance(edge.x,edge.y,mineEdge.x,mineEdge.y);
+      if(walk<=0||walk>18)continue;
+      best={x,y};score=rank;
+    }
+  }
+  return best;
+}
+
+function planNaturalOpening() {
+  const worker=workers.find(onWalkableField);
+  if(!worker)return;
+  const choices=mines.filter(m=>dist(pos(m),home)>=14 && enemyStarts.every(e=>dist(e,pos(m))>dist(home,pos(m))));
+  const costs=mineRouteCosts(worker,choices.map(pos));
+  const route=m=>costs[m.getX()+','+m.getY()]??Infinity;
+  const mine=choices.filter(m=>Number.isFinite(route(m))).sort((a,b)=>route(a)-route(b)||id(a)-id(b))[0];
+  if(!mine)return null;
+  const wall=checkOpeningWall(mine,worker);
+  return {mine:id(mine),wall,castle:wall?.Castle || openingCastleSpot(mine,worker),completed:{},skipped:new Set()};
+}
+
+function abandonOpeningSite(plan,type) {
+  if(type==='Castle' && plan.castle)plan.skipped.add(plan.castle.x+','+plan.castle.y);
+  plan.wall=null;
+  delete plan.survey;
+  const mine=mines.find(m=>id(m)===plan.mine),worker=workers.find(onWalkableField);
+  plan.castle=mine && worker ? openingCastleSpot(mine,worker,plan.skipped) : null;
+}
+
 // Each rule is read when its consumer runs. Missions precede phase advancement.
 function regularOpening() {
   return {
@@ -64,14 +283,14 @@ function regularOpening() {
       };
     },
     prepareExpansion() {
-      const natural=bases.length===1 && S.phase===1 && workers.length>=10 && army.length>=(S.proxyOpening?8:2);
+      const natural=bases.length===1 && S.phase===1 && workers.length>=10 && (S.proxyOpening ? army.length>=8 : budget>=cost('Castle')/2);
       const third=bases.length===2 && S.phase===3 && workers.length>=C.expansionMinWorkers[2] &&
         army.length>=C.archersPerCatapult && army.some(u=>u.getTypeName()==='Catapult');
       const fourth=bases.length===3 && startMiningBase;
       return natural || third || fourth;
     },
     naturalReady(workerCount,archers,savingForFirstNatural) {
-      return S.phase===1 && typed('Castle').length===1 && done('Barracks').length && workerCount>=(savingForFirstNatural?12:C.workersPerMine) && archers>=2;
+      return S.phase===1 && typed('Castle').length===1 && done('Barracks').length && workerCount>=(savingForFirstNatural?10:C.workersPerMine) && (!S.proxyOpening || archers>=8);
     },
     thirdReady(archers,cats) {
       return S.phase===3 && bases.length===2 && workers.length>=C.expansionMinWorkers[2] &&
@@ -79,7 +298,7 @@ function regularOpening() {
     },
     constructionBlock(workerCount,archers,savingForFirstNatural,preparingThird) {
       const n=typed('Castle').length;
-      if(savingForFirstNatural && (workerCount<12 || archers<2)) return 'preparing 12 Workers and two Archers';
+      if(savingForFirstNatural && workerCount<10) return 'preparing ten Workers';
       if(preparingThird) return 'first Catapult before third base';
       if (workers.length<C.expansionMinWorkers[Math.min(n,3)] || now<C.expansionMinSeconds[Math.min(n,3)]) return 'expansion worker/time readiness';
       // First Barracks must finish before base two; Workshop/rax two before base three.
@@ -136,6 +355,74 @@ function twoBarracksArchers() {
   };
 }
 
+// Use reachable mine edges: the centre of a gold mine is blocked terrain.
+function naturalWolfRun(scope, worker, starts, mines, speed) {
+  if(!worker || !speed || starts.some(p=>!p)) return null;
+  const seed={x:Math.ceil(worker.getX()),y:Math.ceil(worker.getY())};
+  const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+  const edge=p=>{
+    const q=scope.getClosestReachableField(seed.x,seed.y,p.x,p.y);
+    return q && distance(q,p)<6 ? q : null;
+  };
+  const walk=(a,b)=>scope.getGroundDistanceForType(a.x,a.y,b.x,b.y,'wolf');
+  const approaches=mines.map(m=>({mine:{x:m.getX(),y:m.getY()},id:m.getUnitID()}))
+    .map(m=>({...m,edge:edge(m.mine)})).filter(m=>m.edge);
+  const ends=starts.map((start,i)=>{
+    const from=edge(start);
+    if(!from) return null;
+    return approaches.filter(m=>distance(start,m.mine)>=14 && distance(start,m.mine)<distance(starts[1-i],m.mine))
+      .map(m=>({...m,length:walk(from,m.edge)})).filter(m=>m.length>0)
+      .sort((a,b)=>a.length-b.length || a.id-b.id)[0]?.edge;
+  });
+  if(ends.some(p=>!p)) return null;
+  const length=walk(ends[0],ends[1]);
+  return length>0 ? length/speed : null;
+}
+
+function observeTwoDen() {
+  if(S.reachedTwoBaseSaturation) return;
+  if(workers.length>=2*C.workersPerMine && bases.length>=2) {
+    const activeMines=new Set(bases.filter(b=>b.finished && b.mine).map(b=>id(b.mine)));
+    if(activeMines.size>=2) {
+      const miners=new Map();
+      for(const w of workers) {
+        if(w.getCurrentOrderName()!=='Mine') continue;
+        const mine=w.getValue('goldMine')?.id;
+        if(activeMines.has(mine)) miners.set(mine,(miners.get(mine)||0)+1);
+      }
+      if([...miners.values()].filter(count=>count>=C.workersPerMine).length>=2) {
+        S.reachedTwoBaseSaturation=true;
+        delete S.is2Den;
+        delete S.wolfOpenings;
+        return;
+      }
+    }
+  }
+  const opponents=S.wolfOpenings || (S.wolfOpenings={});
+  // Assume the opponent starts its first Den at 0:50 and trains continuously.
+  const denReady=50+scope.getTypeFieldValue('wolvesden','buildTime')/20;
+  const trainSeconds=scope.getTypeFieldValue('wolf','buildTime')/20;
+  for(const wolf of enemyWrappers) {
+    if(wolf.getTypeName()!=='Wolf' || wolf.getOrigin()!=='trained') continue;
+    if(!bases.some(b=>dist(b,pos(wolf))<=C.threatRadius)) continue;
+    const owner=wolf.getOwnerNumber();
+    const record=opponents[owner] || (opponents[owner]={arrived:new Set()});
+    record.lastContact=now;
+    if(S.is2Den) continue;
+    record.arrived.add(id(wolf));
+    if(record.travel===undefined) {
+      const worker=workers.find(onWalkableField);
+      if(worker) record.travel=naturalWolfRun(scope,worker,[scope.getStartLocationForPlayerNumber(owner),start],
+        mines,scope.getTypeFieldValue('wolf','movementSpeed')*20);
+    }
+    if(record.travel==null) continue;
+    const oneDenArrival=denReady+record.travel+record.arrived.size*trainSeconds;
+    if(now<oneDenArrival) {
+      S.is2Den={owner,time:now,arrived:record.arrived.size,travel:record.travel,oneDenArrival};
+    }
+  }
+}
+
 // Capture the totals immediately before first contact, including casualties on the contact update.
 function counterattackTrade(state, totals, now, raided, window) {
   if (!totals) return 0;
@@ -181,7 +468,11 @@ function selectCommanderObjective(previous, facts, policy) {
 function forecastBaseRelief(available) {
   if(army.length<8 || bases.filter(b=>b.finished).length<3) return null;
   const raids=bases.filter(b=>b.finished).map(base=>{
-    const enemies=visible.filter(e=>!e.building && e.damage>0 && e.type!=='Worker' && dist(e,base)<22);
+    const probe=S.perimeter;
+    const warned=probe?.base===base.id && now-probe.lastContact<12;
+    const radius=warned ? 33 : 22;
+    const enemies=visible.filter(e=>!e.building && e.damage>0 && e.type!=='Worker' && dist(e,base)<radius &&
+      (!warned || !bases.some(other=>other.finished && dist(other,e)+2<dist(base,e))));
     return {base,enemies,power:enemies.reduce((sum,e)=>sum+P.power(e),0)};
   }).filter(r=>r.enemies.length>=4).sort((a,b)=>b.power-a.power || a.base.id-b.base.id);
   const raid=raids[0];
@@ -303,29 +594,78 @@ function reassessForwardPush(travelers, push, rally) {
 // Keep one mine, builder and army destination through survey, payment and construction.
 function planOpeningExpansion() {
   let mission=S.expansionMission;
+  const soloThird=S.groupedScout?.forward && S.groupedScout.handoff && bases.length===2;
+  if(soloThird && mission?.number===3){
+    mission.independentBuilder=true;
+    delete mission.archerSurvey;
+  }
+  const archers=army.filter(u=>u.getTypeName()==='Archer');
+  const earlyThird=!S.archerOpening && !S.raiderOpening && bases.length===2 && S.phase>=2 &&
+    workers.length>=C.expansionMinWorkers[2] && archers.length>=C.archersPerCatapult &&
+    !army.some(u=>u.getTypeName()==='Catapult');
+  function dangerousRoute(site){
+    const from=bases.slice().sort((a,b)=>dist(a,site)-dist(b,site))[0];
+    const dx=site.x-from.x,dy=site.y-from.y;
+    return memory.some(e=>{
+      if(!e.damage || e.lastPositionCleared || (!e.building && now-e.seen>12))return false;
+      const along=Math.max(0,Math.min(1,((e.x-from.x)*dx+(e.y-from.y)*dy)/(dx*dx+dy*dy||1)));
+      return dist(e,{x:from.x+along*dx,y:from.y+along*dy})<Math.max(10,e.range+4);
+    });
+  }
   if(mission) {
     const site=bases.find(b=>b.mine && id(b.mine)===mission.mine);
     if(site?.finished || bases.filter(b=>b.finished).length<mission.number-1) return null;
     if(site || S.pending.Castle) return mission;
+    if(mission.archerSurvey){
+      if(army.some(u=>u.getTypeName()==='Catapult'))delete mission.archerSurvey;
+      else if(!earlyThird || dangerousRoute(mission) || now-mission.started>45){
+        if(byID[mission.builder])move(byID[mission.builder],home);
+        S.nextArcherSurvey=now+25;
+        return null;
+      }
+    }
     const mine=mines.find(m=>id(m)===mission.mine);
     if(!mine || !mineAvailable(mine) ||
        memory.some(e=>buildingDeniesMine(e,mission))) mission=null;
   }
   if(!mission) {
-    if(S.raiderOpening || S.pending.Castle || !army.length || !bases.every(b=>b.finished)) return null;
-    if(!opening.prepareExpansion()) return null;
+    if(S.raiderOpening || S.pending.Castle || !bases.every(b=>b.finished)) return null;
+    const survey=!soloThird && earlyThird && !(now<S.nextArcherSurvey);
+    if(!soloThird && !survey && !opening.prepareExpansion()) return null;
     const sites=mines.filter(m=>mineAvailable(m) && (!postOpening || !lowMine(m)) && !bases.some(b=>dist(b,pos(m))<14) &&
       !memory.some(e=>buildingDeniesMine(e,pos(m))) && enemyStarts.every(e=>dist(e,pos(m))>dist(home,pos(m)))).map(m=>({...pos(m),mine:id(m)}));
-    const costs=mineRouteCosts(army[0],sites);
+    const independentBuilder=soloThird || (bases.length===1 && !S.proxyOpening && !S.archerOpening);
+    const surveyor=independentBuilder ? builderNear(home,true) : army[0];
+    if(!surveyor) return null;
+    const costs=mineRouteCosts(surveyor,sites);
     const walk=p=>costs[p.x+','+p.y]??Infinity;
-    const site=sites.filter(p=>Number.isFinite(walk(p))).sort((a,b)=>walk(a)-walk(b)||a.mine-b.mine)[0];
+    const site=sites.filter(p=>Number.isFinite(walk(p)) && (!survey || (!dangerousRoute(p) && surveySafe(mines.find(m=>id(m)===p.mine))))).sort((a,b)=>walk(a)-walk(b)||a.mine-b.mine)[0];
     if(!site) return null;
-    mission={...site,number:bases.length+1};
+    mission={...site,number:bases.length+1,independentBuilder};
+    if(survey){mission.archerSurvey=true;mission.started=now;}
   }
   let w=byID[mission.builder];
   if(!w || usedWorkers[id(w)] || /^Build |^Repair$/.test(w.getCurrentOrderName()||'')) {
     w=builderNear(mission,true);
     mission.builder=w && id(w);
+  }
+  if(mission.archerSurvey && w){
+    const a=pos(w);
+    const group=archers.filter(b=>archers.filter(other=>dist(pos(b),pos(other))<8).length>=3);
+    const lead=group.sort((l,r)=>dist(pos(l),mission)-dist(pos(r),mission))[0];
+    const atSite=scope.canSeeField(mission.x,mission.y) && group.filter(b=>dist(pos(b),mission)<12).length>=3;
+    const goal=atSite ? mission : lead && pos(lead);
+    mission.covered=false;delete mission.waypoint;
+    if(!goal)return mission;
+    const steps=Math.max(1,Math.ceil(dist(a,goal)/3));
+    const edge=reachableFrom(w,goal.x,goal.y);
+    const walk=edge && scope.getGroundDistance(a.x,a.y,edge.x,edge.y);
+    let clear=edge && dist(edge,goal)<5 && walk>=0 && walk<=dist(a,goal)*1.35+4;
+    for(let i=0;clear && i<=steps;i++){
+      clear=scope.canSeeField(a.x+(goal.x-a.x)*i/steps,a.y+(goal.y-a.y)*i/steps);
+    }
+    if(clear){mission.waypoint={x:goal.x,y:goal.y};mission.covered=atSite;}
+    else if(w.getCurrentOrderName()==='Move')order('Stop',[w],null,1);
   }
   return mission;
 }
@@ -889,8 +1229,13 @@ function defendAssets() {
       }
     }
     let evading=0;
-    const reliefAtNatural=a=>buildersAtSite.get(a.id) && id(buildersAtSite.get(a.id))===S.naturalCrew?.castle &&
-      !contact.some(e=>e.targetId===a.id);
+    const reliefAtNatural=a=>{
+      const site=buildersAtSite.get(a.id);
+      if(!site || site.getTypeName()!=='Castle')return false;
+      if(contact.every(e=>e.type==='Wolf') || id(site)===S.naturalCrew?.castle)
+        return !contact.some(e=>e.targetId===a.id && (e.type!=='Wolf' || wolfNearBuilder(e,a)));
+      return false;
+    };
     const available=a=>!usedWorkers[a.id] && !reliefAtNatural(a) && (buildersAtSite.has(a.id) ||
       !/^Build |^Repair$/.test(byID[a.id].getCurrentOrderName()||''));
     const eligible=miners.filter(available);
@@ -908,10 +1253,12 @@ function defendAssets() {
     const ownStrength=candidates.reduce((sum,u)=>sum+P.power(u),0);
     const raidStrength=opponents.reduce((sum,u)=>sum+P.power(u),0);
     const established=bases.filter(b=>b.finished && b.mine && workers.some(w=>S.jobs[id(w)]===b.id)).length>=3;
-    const fundedDefense=established && ownStrength>=raidStrength && candidates.some(u=>u.type==='Archer');
+    const wolfProbe=contact.every(e=>e.type==="Wolf") && !contact.some(e=>{const target=ownSnapshots[e.targetId];return target && P.edge(target,e)<=e.range+1.5;});
+    const fundedDefense=(established || wolfProbe) && ownStrength>=raidStrength && candidates.some(u=>u.type==='Archer');
     if(fundedDefense)result.miningLines.push(g.point);
     function consider(fighters,escapes,posture='engage') {
       const fight=forecast(required,fighters,escapes,posture),cost=score(fight,fighters,escapes);
+      if(wolfProbe && fighters.length && !mining.deadWorkers.length && !mining.lostBuilding && !mining.guardLoss)return;
       if(fundedDefense && fighters.length){
         const guardInvestment=candidates.slice(0,required).reduce((sum,a)=>sum+a.cost,0);
         const beaten=mining.guardLoss*2>=guardInvestment && mining.losses[0]>mining.losses[1];
@@ -970,6 +1317,7 @@ function defendAssets() {
       const w=byID[a.id];
       managedWorkers.add(a.id);
       if(!available(a)) continue;
+      if(contact.every(e=>e.type==="Wolf") && contactMine(w))continue;
       if(plan.fighters.includes(a.id)) {
         const foe=P.target(a,ground,observations);
         if(foe){
@@ -1743,6 +2091,30 @@ var bases = typed('Castle').map(b => {
   return {id: id(b), ...p, mine, finished: !b.isUnderConstruction(), threat, support, threats, workers: 0};
 });
 var totalPower = army.reduce((v,u) => v + P.power(ownSnapshots[id(u)]),0);
+const screenBows=army.filter(u=>u.getTypeName()==='Archer' && bases.some(b=>dist(pos(u),b)<20));
+const screenWolves=visible.filter(e=>e.type==='Wolf' && screenBows.some(b=>dist(e,pos(b))<22));
+const committed=S.committedScreen??={};
+// Keep a Worker on its way to its assigned Archer. Once it arrives, the
+// ordinary local defense planner owns combat, recovery, and mining again.
+function reachedScreenBow(w,bow){
+  if(dist(pos(w),pos(bow))>3)return false;
+  const path=scope.getGroundDistance(w.getX(),w.getY(),bow.getX(),bow.getY());
+  return path>=0 && path<=4;
+}
+const arrived=S.arrivedScreen??={};
+if(screenWolves.length)S.lastScreenWolf=now;
+if(!screenBows.length || now-S.lastScreenWolf>3)S.arrivedScreen={};
+for(const wid of Object.keys(arrived))if(!byID[wid])delete arrived[wid];
+for(const wid of Object.keys(committed)){
+  const bow=byID[committed[wid]],w=byID[wid];
+  if(!w || !bow || !screenBows.includes(bow) || now-S.lastScreenWolf>3)delete committed[wid];
+  else if(reachedScreenBow(w,bow)){
+    S.arrivedScreen[wid]=true;
+    delete committed[wid];
+    delete S.orders[wid];
+  }
+  else usedWorkers[wid]=true;
+}
 // Overlapping Castle radii often see the same raid. Allocate a defender budget for it once.
 const nearestThreatBase={};
 for(const b of bases) {
@@ -1829,6 +2201,8 @@ if(holdTogether) {
 // All repeated orders pass through a short deterministic lease, avoiding order oscillation.
 function order(name, units, target, seconds) {
   for (const u of units) {
+    if(forwardMembers?.has(id(u)) || S.wallSeats?.[id(u)] || committed[id(u)])continue;
+    if(blockWorkerPursuit(u,name,target))continue;
     const key = name + ':' + (target && target.unit ? id(target.unit) : target ? Math.round(target.x*2)+','+Math.round(target.y*2) : '');
     const previous = S.orders[id(u)];
     if (previous && previous.key === key && now-previous.time < (seconds || 3)) continue;
@@ -1853,9 +2227,20 @@ const cageTargets = defendWorkerCages();
 
 // Reconcile actual investments, pending orders and stopped construction each update.
 const buildersAtSite=new Map();
+// A Wolf's target order can be issued from across the map. Keep the
+// Castle builder working until the Wolf is within half a tile of biting.
+function wolfNearBuilder(wolf,builder) {
+  return P.edge(wolf,builder)<=wolf.range+0.5;
+}
+function isTwoDenTower(b){
+  const natural=byID[S.naturalId];
+  return S.is2Den && b.getTypeName()==='Watchtower' &&
+    (S.investments[id(b)]?.twoDenTower || (natural && dist(pos(b),pos(natural))<14));
+}
 function replaceBuilder(building,departing) {
   const site=pos(building), key=id(building);
   delete S.repairs[key];
+  if(isTwoDenTower(building))return;
   const donors=bases.filter(b=>b.finished && b.mine)
     .sort((a,b)=>dist(pos(a.mine),site)-dist(pos(b.mine),site)||a.id-b.id);
   for(const base of donors) {
@@ -1907,6 +2292,7 @@ buildings.forEach(b => {
   const key = id(b), old = S.investments[key], left = b.getValue('buildTicksLeft');
   if (!old) S.investments[key] = {type:b.getTypeName(), status:'pending', lastProgress:now, left};
   const record = S.investments[key];
+  if(record.workedAt===undefined || record.left!==left) record.workedAt=now;
   if (record.left !== left) {
     record.lastProgress = now;
     delete record.waitingForDefense;
@@ -1925,8 +2311,11 @@ buildings.forEach(b => {
         record.lastProgress=now;
       }
     }
-    const incoming=visible.filter(e=>e.targetId===a.id && e.damage>0 && P.edge(e,a)<=e.range+e.speed*2);
-    if(incoming.length && left>20 && (incoming.length>1 || a.hp<a.maxHP)) {
+    const incoming=visible.filter(e=>e.targetId===a.id && e.damage>0 &&
+      (b.getTypeName()==='Castle' && e.type==='Wolf' ? wolfNearBuilder(e,a) : P.edge(e,a)<=e.range+e.speed*2));
+    const danger=isTwoDenTower(b) ? incoming.reduce((n,e)=>n+e.damage,0)*2>=a.hp :
+      incoming.length>1 || a.hp<a.maxHP;
+    if(incoming.length && left>20 && danger) {
       const mine=bases.filter(base=>base.finished && base.mine).sort((l,r)=>dist(l,a)-dist(r,a))[0];
       if(mine) {
         recovering[a.id]=now;
@@ -1938,7 +2327,7 @@ buildings.forEach(b => {
       }
     }
   }
-  if (now-record.lastProgress >= C.stalledBuildSeconds) {
+  if (!isTwoDenTower(b) && now-record.lastProgress >= C.stalledBuildSeconds) {
     const previous = S.repairs[key];
     // A stalled expansion can keep drawing fresh miners into the same raid.
     // Resume after a clear observation, a short memory timeout, or the arrival of guards.
@@ -1959,6 +2348,12 @@ buildings.forEach(b => {
       }
     }
     let w = previous && byID[previous.worker];
+    if(b.getTypeName()==='Workshop' && now-record.workedAt>=C.buildRetrySeconds){
+      const others=workers.filter(u=>id(u)!==previous?.worker && !recovering[id(u)] &&
+        !visible.some(e=>e.damage>0 && e.targetId===id(u)));
+      const relief=builderNear(pos(b),false,others);
+      if(relief && (!w || dist(pos(relief),pos(b))+1<dist(pos(w),pos(b))))w=relief;
+    }
     if (!w || now-previous.time > C.buildRetrySeconds) w = builderNear(pos(b));
     if (w) {
       order('Repair',[w],{unit:b},4); usedWorkers[id(w)] = true;
@@ -1974,8 +2369,20 @@ Object.keys(S.investments).forEach(key => {
 Object.keys(S.pending).forEach(type => {
   const p = S.pending[type];
   const appeared = typed(type).some(b => { const q=b.getBuildPosition(); return q.x===p.x&&q.y===p.y; });
-  if (appeared) { delete S.pending[type]; return; }
+  if (appeared) {
+    if(p.fallbackHouse){
+      const fallback=typed('House').find(b=>{const q=b.getBuildPosition();return q.x===p.x && q.y===p.y;});
+      S.fallbackHouse=id(fallback);
+    }
+    delete S.pending[type]; return;
+  }
   const builder=byID[p.worker], active=builder && builder.getCurrentOrderName()==='Build '+type;
+  // A Wolf can enter the footprint after the order. Retry the same site
+  // immediately when the engine refunds this opening Castle.
+  if(type==='Castle' && bases.length===1 && builder && !active && castleSiteWolf(p)){
+    delete S.pending.Castle;
+    return;
+  }
   if(active) {
     const d=dist(pos(builder),p);
     if(p.bestDistance===undefined || d+1<p.bestDistance) { p.bestDistance=d; p.lastProgress=now; }
@@ -1984,13 +2391,254 @@ Object.keys(S.pending).forEach(type => {
   if(type==='House' && capacity-supply<=4) retry=Math.min(retry,8);
   if(active && dist(pos(builder),p)<5) retry=Math.min(retry,C.stalledBuildSeconds+1);
   if (!builder || (!active && now-p.time>2) || now-(p.lastProgress||p.time)>retry) {
+    if(type==='Workshop') S.workshopRetry={x:p.x,y:p.y};
     if (active) order('Stop',[builder],null,1);
     delete S.pending[type]; S.stats.failedBuilds++; S.spotTry+=7;
+    const plan=S.naturalOpening;
+    const rejected=type==='Castle'?plan?.castle:plan?.wall?.[type];
+    if(rejected && rejected.x===p.x && rejected.y===p.y) abandonOpeningSite(plan,type);
   } else usedWorkers[p.worker]=true;
 });
 
 const enemyStarts=scope.getArrayOfPlayerNumbers().filter(n=>scope.getTeamNumber(n)!==scope.getMyTeamNumber()&&scope.getTeamNumber(n)!==0)
   .map(n=>scope.getStartLocationForPlayerNumber(n)).filter(Boolean);
+// The scout records its approach so the rendezvous is on a route it actually walked.
+function groupedScout() {
+  const state=S.groupedScout ||= {trail:[],checked:[],rallies:{}};
+  const owned=new Set();
+  const military=visible.filter(e=>!e.building && e.type!=='Worker' && e.damage>0);
+  if(military.length && state.firstMilitary===undefined) state.firstMilitary=now;
+  if(state.finished || now<210 || !enemyStarts.length) return owned;
+  const enemy=enemyStarts[0];
+  let detachment=army;
+  let bows=detachment.filter(u=>u.getTypeName()==='Archer');
+  const finish=reason=>{
+    state.finished=reason;
+    state.ended=now;
+    state.forward=false;
+    for(const key of Object.keys(state.rallies)) delete S['militaryRally'+key];
+    return owned;
+  };
+  if(!state.departed) {
+    if(state.firstMilitary!==undefined) return finish('military before departure');
+    if(!bows.length) return owned;
+    state.scout=id(bows[0]);
+    state.departed=now;
+  }
+  const claim=u=>{
+    owned.add(id(u));
+    delete S.wallSeats?.[id(u)];
+    if(id(u)===S.scoutId) { S.scoutId=null; S.nextScout=now+10; }
+  };
+  const walk=(u,p)=>{
+    const q=reachableFrom(u,Math.round(p.x),Math.round(p.y));
+    if(q) scope.order('Move',[u],q);
+  };
+  if(!state.forward) {
+    const scout=byID[state.scout];
+    if(!scout) return finish('scout lost');
+    const sorted=mines.slice().sort((a,b)=>dist(pos(a),enemy)-dist(pos(b),enemy)||byId(a,b));
+    const sites=sorted.slice(2,4).sort((a,b)=>dist(pos(a),pos(sorted[1]))-dist(pos(b),pos(sorted[1]))||byId(a,b));
+    sites.push(...sorted.slice(4).filter(m=>dist(pos(m),enemy)<=dist(pos(m),home)));
+    const site=sites.find(m=>!state.checked.includes(id(m)));
+    if(!site || now-state.departed>150) return finish('survey complete');
+    if(military.some(e=>dist(e,pos(scout))<14)) return finish('guarded approach');
+    // Recognize an expansion seen en route, even when another mine was the destination.
+    const castle=enemyBuildings.find(b=>{
+      if(b.getTypeName()!=='Castle') return false;
+      const nearest=sorted.reduce((best,m)=>dist(pos(m),pos(b))<dist(pos(best),pos(b))?m:best);
+      return sites.includes(nearest) && dist(pos(nearest),pos(b))<14;
+    });
+    claim(scout);
+    if(!castle) {
+      if(!state.trail.length || dist(pos(scout),state.trail.at(-1))>2) state.trail.push(pos(scout));
+      if(state.survey?.mine!==id(site)) {
+        const offsets=[[0,0],[0,8],[8,0],[0,-8],[-8,0],[6,6],[6,-6],[-6,6],[-6,-6]];
+        const approachDistance=([dx,dy])=>dist(pos(scout),{x:site.getX()+dx,y:site.getY()+dy});
+        offsets.sort((a,b)=>approachDistance(a)-approachDistance(b));
+        state.survey={mine:id(site),step:0,offsets};
+      }
+      const survey=state.survey, offsets=survey.offsets;
+      if(!survey.arrived && dist(pos(scout),pos(site))<15) survey.arrived=now;
+      while(survey.step<offsets.length && (!survey.arrived || now-survey.arrived<24)) {
+        const [dx,dy]=offsets[survey.step], x=Math.round(site.getX()+dx),y=Math.round(site.getY()+dy);
+        if(x>0 && y>0 && x<scope.getMapWidth() && y<scope.getMapHeight() && !scope.canSeeField(x,y)){
+          const q=mineSurveyTile(scout,{x,y},pos(site)) || reachableFrom(scout,x,y);
+          if(q && dist(pos(scout),q)>1.5 && !(survey.arrived && survey.step===survey.moving && now-Math.max(survey.since,survey.arrived)>10)){
+            if(survey.moving!==survey.step){survey.moving=survey.step;survey.since=now;}
+            walk(scout,q);
+            return owned;
+          }
+        }
+        survey.step++;
+      }
+      state.checked.push(id(site));
+      return owned;
+    }
+    state.forward=true;
+    state.contact=now;
+    state.target=pos(castle);
+    state.meet=state.trail.slice().reverse().find(p=>dist(p,state.target)>=19 && dist(p,pos(scout))>=8) || home;
+    state.route=state.trail.slice(0,state.trail.indexOf(state.meet)+1);
+    if(!state.route.length) state.route.push(state.meet);
+    state.rally=state.meet;
+  }
+  // Account for every reinforcement; only the units at the front share combat orders.
+  if(!army.length || (military.some(e=>bases.some(b=>b.finished && dist(e,b)<16)) && emergency))
+    return finish('home defence or army lost');
+  if(!state.handoff && state.firstAttack && S.phase>=3 && done('Castle').length===2 && budget>=cost('Castle')) {
+    state.handoff=now;
+  }
+  if(state.handoff) {
+    if(done('Castle').length>=3) {
+      state.thirdComplete ??=now;
+      if(!state.formed || bows.length<3 || now-(state.lastContact || state.thirdComplete)>35)
+        return finish('forward group needs to regroup');
+      // The third Castle can mine without recalling an army in contact.
+      // Leave newly produced home units available for later expansion escorts.
+      if(startMiningBase || S.expansionMission?.number>=4) {
+        const reserve=army.filter(u=>dist(pos(u),home)<dist(pos(u),state.front))
+          .sort((a,b)=>dist(pos(a),home)-dist(pos(b),home)||byId(a,b)).slice(0,4);
+        detachment=army.filter(u=>!reserve.includes(u));
+        bows=detachment.filter(u=>u.getTypeName()==='Archer');
+      }
+    }
+  }
+  for(const u of detachment) claim(u);
+  const center=units=>({x:units.reduce((n,u)=>n+u.getX(),0)/units.length,y:units.reduce((n,u)=>n+u.getY(),0)/units.length});
+  let core=[];
+  if(!state.formed) {
+    core=bows.filter(u=>dist(pos(u),state.meet)<7);
+    if(core.length>=4) {
+      state.formed=now;
+      state.firstGroup=core.map(id);
+      state.front=center(core);
+    }
+  }
+  if(state.formed) {
+    const close=bows.filter(u=>dist(pos(u),state.front)<12);
+    if(close.length) {
+      const lead=close.slice().sort((a,b)=>dist(pos(a),state.front)-dist(pos(b),state.front)||byId(a,b))[0];
+      core=close.filter(u=>dist(pos(u),pos(lead))<10);
+      state.front=center(core);
+    } else {
+      state.formed=0;
+      state.meet=state.rally;
+      core=[];
+    }
+  }
+  if(state.formed) {
+    const front=state.front;
+    // Keep the route from our side of the map to the current group. Trim the
+    // outward leg as the group backtracks, so the rally stays behind the bows.
+    const route=state.route;
+    const near=route.findIndex(p=>dist(front,p)<3);
+    if(near>=0) route.length=near+1;
+    if(dist(front,route.at(-1))>=2) route.push({...front});
+    function backAlongRoute(distance) {
+      let previous=front;
+      for(let i=route.length-1;i>=0;i--) {
+        distance-=dist(previous,route[i]);
+        if(distance<=0) return route[i];
+        previous=route[i];
+      }
+      return route[0];
+    }
+    const nearby=enemyWrappers.filter(u=>dist(pos(u),front)<23);
+    const dangerous=nearby.filter(u=>u.getTypeName()!=='Worker' || dist(pos(u),front)<10);
+    const priority=u=>u.getTypeName()==='Catapult'?0:u.getTypeName()==='Worker'?2:1;
+    const goal=nearby.slice().sort((a,b)=>priority(a)-priority(b)||dist(pos(a),front)-dist(pos(b),front)||byId(a,b))[0];
+    const building=enemyBuildings.slice().sort((a,b)=>dist(pos(a),front)-dist(pos(b),front)||byId(a,b))[0];
+    // Read the enemy's motion relative to a fixed point. Our own retreat
+    // should not make a pursuing Worker appear to have turned away.
+    const previous=state.lastEnemyPositions || {};
+    const pursuing=dangerous.filter(e=>{
+      if(!core.some(a=>dist(pos(e),pos(a))<6)) return false;
+      const old=previous[id(e)];
+      return !old || dist(pos(e),front)<=dist(old,front)+.25 ||
+        core.some(a=>dist(pos(e),pos(a))<2.8);
+    });
+    state.lastEnemyPositions=Object.fromEntries(nearby.map(u=>[id(u),pos(u)]));
+    const contact=pursuing.some(e=>core.some(a=>dist(pos(e),pos(a))<4.5));
+    // A mine remains a useful place to regain vision when Workers have
+    // disappeared. Walking to its edge avoids auto-attacking an empty Barracks.
+    const mineAt=p=>mines.slice().sort((a,b)=>dist(pos(a),p)-dist(pos(b),p)||byId(a,b))[0];
+    const exposedCastle=enemyBuildings.filter(b=>b.getTypeName()==='Castle')
+      .sort((a,b)=>dist(pos(a),front)-dist(pos(b),front)||byId(a,b))[0];
+    if(exposedCastle) state.target=pos(exposedCastle);
+    else if(scope.canSeeField(state.target.x,state.target.y)) state.target=enemy;
+    if(nearby.length || exposedCastle && dist(pos(exposedCastle),front)<16) state.lastContact=now;
+    const mine=mineAt(state.target);
+    const searchPoint=mine ? pos(mine) : state.target;
+    const target=goal;
+    const ready=core.filter(a=>ownSnapshots[id(a)].ready<=2);
+    // A chasing Worker can be shot during the withdrawal without turning
+    // uphill to follow it. Concentrate ready bows on a single in-range unit.
+    const shots=nearby.map(u=>{
+      const snapshot=P.snapshot(u,now);
+      const shooters=ready.filter(a=>P.edge(ownSnapshots[id(a)],snapshot)<=ownSnapshots[id(a)].range);
+      return {u,shooters};
+    }).filter(s=>s.shooters.length>=Math.ceil(core.length/2));
+    shots.sort((a,b)=>priority(a.u)-priority(b.u) || a.u.getCurrentHP()-b.u.getCurrentHP() ||
+      b.shooters.length-a.shooters.length || byId(a.u,b.u));
+    if(state.withdraw && (!pursuing.length || dist(front,state.withdraw)<3)) {
+      if(!pursuing.length && goal) state.earlyTurns=(state.earlyTurns||0)+1;
+      delete state.withdraw;
+    }
+    if(!state.withdraw && contact && ready.length<Math.ceil(core.length/2))
+      state.withdraw=backAlongRoute(6);
+    if(state.withdraw) {
+      const shot=shots[0];
+      const firing=new Set(shot?.shooters || []);
+      if(shot) scope.order('Attack',shot.shooters,{unit:shot.u});
+      for(const u of core) if(!firing.has(u)) walk(u,state.withdraw);
+      state.kites=(state.kites||0)+1;
+    } else if(target) {
+      const focus=shots[0]?.u || target;
+      const switching=core.filter(a=>a.getCurrentOrderName()!=='Attack' || a.getValue('targetUnit')?.id!==id(focus));
+      if(switching.length) scope.order('Attack',switching,{unit:focus});
+      state.firstAttack ??=now;
+    } else {
+      if(dist(front,searchPoint)>5) for(const u of core) walk(u,searchPoint);
+      else if(building && building.getTypeName()==='Castle') scope.order('Attack',core,{unit:building});
+      else for(const u of core) walk(u,exposedCastle ? pos(exposedCastle) : enemy);
+    }
+    const back=backAlongRoute(7);
+    const rally=reachableFrom(core[0],Math.round(back.x),Math.round(back.y));
+    if(rally && dist(rally,state.rally)>3) state.rally=rally;
+    for(const cat of detachment.filter(u=>u.getTypeName()==='Catapult' && dist(pos(u),front)<22)){
+      const self=ownSnapshots[id(cat)];
+      const safe=nearby.filter(u=>!self.friendlyFire || !detachment.some(a=>dist(pos(a),pos(u))<self.splash+ownSnapshots[id(a)].radius));
+      const distance=u=>Math.max(0,dist(pos(cat),pos(u))-self.radius-u.getEffectiveValue('radius'));
+      const fireable=safe.filter(u=>distance(u)<=self.range && distance(u)>=self.minRange);
+      const pool=fireable.length ? fireable : safe;
+      const siegeTarget=pool.sort((a,b)=>priority(a)-priority(b)||a.getCurrentHP()-b.getCurrentHP()||distance(a)-distance(b)||byId(a,b))[0] ||
+        (!nearby.length && exposedCastle && dist(pos(exposedCastle),front)<10 ? exposedCastle : null);
+      if(siegeTarget) {
+        if(cat.getCurrentOrderName()!=='Attack' || cat.getValue('targetUnit')?.id!==id(siegeTarget))
+          scope.order('Attack',[cat],{unit:siegeTarget});
+        state.siegeJoined ??=now;
+      } else walk(cat,state.rally);
+      core.push(cat);
+    }
+  }
+  const inAction=new Set(state.formed?core.map(id):[]);
+  for(const u of detachment) if(!inAction.has(id(u))) {
+    if(dist(pos(u),state.rally)>2.5) walk(u,state.rally);
+    else if(!state.formed && u.getCurrentOrderName()!=='Hold Position') scope.order('Hold Position',[u]);
+  }
+  for(const b of done('Barracks').concat(done('Workshop'))) {
+    const last=state.rallies[id(b)];
+    if(!last || dist(last,state.rally)>2) {
+      scope.order('Move',[b],state.rally);
+      state.rallies[id(b)]={...state.rally};
+    }
+  }
+  return owned;
+}
+
+var forwardMembers=groupedScout();
+observeTwoDen();
 const earlyDens=C.emergencySecondBarracks && now<165 && memory.filter(e=>e.type==='Wolves Den'&&now-e.seen<60).length>=2;
 function crowdsRamp(x,y,size) {
   const cache=S.rampSites||(S.rampSites={});
@@ -2007,8 +2655,15 @@ function crowdsRamp(x,y,size) {
 
 let castleSurvey=null, castleReserve=0;
 const buildingDeniesMine=(enemy,mine)=>enemy.building && dist(enemy,mine)<13;
+if(S.naturalOpening===undefined && bases.length===1 && !S.raiderOpening && !S.archerOpening)
+  S.naturalOpening=planNaturalOpening();
+const openingPlan=!S.proxyOpening && !S.raiderOpening && !S.archerOpening && S.naturalOpening;
+if(openingPlan) for(const type of ['House','Barracks','Castle']){
+  if(type==='Castle'?bases.length>=2:typed(type).length>0) openingPlan.completed[type]=true;
+}
 const expansionMission=S.expansionMission=planOpeningExpansion();
 const missionBuilder=expansionMission && byID[expansionMission.builder];
+const independentNatural=expansionMission?.independentBuilder && !S.proxyOpening;
 if(expansionMission) {
   S.scoutId=null;
   if(missionBuilder && !S.pending.Castle && bases.length<expansionMission.number) usedWorkers[id(missionBuilder)]=true;
@@ -2036,11 +2691,60 @@ const compareHomeDistance=(a,b)=>dist(a,home)-dist(b,home)||a.x-b.x||a.y-b.y;
 
 function placement(type,base) {
   const size = scope.getTypeFieldValue(type.toLowerCase(),'size') || 3;
+  if(openingPlan && !openingPlan.completed[type] &&
+     (type!=='Castle' || (independentNatural && expansionMission.mine===openingPlan.mine))){
+    const planned=type==='Castle'?openingPlan.castle:openingPlan.wall?.[type];
+    if(planned){
+      const {x,y}=planned;
+      const firstHouse=type==='House' && !typed('House').length;
+      const assigned=firstHouse && byID[openingPlan.houseBuilder];
+      const w=assigned && !usedWorkers[id(assigned)] ? assigned :
+        type==='Castle'?missionBuilder:builderNear(planned,true);
+      if(!w)return null;
+      if(firstHouse){
+        const price=cost('House');
+        if(budget<price)reserved=Math.max(reserved,price);
+        if(w!==assigned && budget<price){
+          const deposits=openingPlan.houseDeposits??=[];
+          deposits.push({time:now,gold:scope.getMinedGold()});
+          while(deposits.length>1 && deposits[1].time<=now-8) deposits.shift();
+          const income=(scope.getMinedGold()-deposits[0].gold)/Math.max(1,now-deposits[0].time);
+          const destination=reachableFrom(w,x+1,y+1);
+          const walk=destination && scope.getGroundDistance(w.getX(),w.getY(),destination.x,destination.y);
+          const speed=ownSnapshots[id(w)].speed;
+          if(!walk || walk<0 || speed<=0 || budget+income*walk/speed<price)return null;
+        }
+        openingPlan.houseBuilder=id(w);
+        usedWorkers[id(w)]=true;
+        if(budget<price && dist(pos(w),planned)>2)move(w,{x:x+1,y:y+1});
+      }
+      const visible=[[x,y],[x+size-1,y],[x,y+size-1],[x+size-1,y+size-1]].every(([cx,cy])=>scope.canSeeField(cx,cy));
+      if(!visible){
+        const distance=dist(pos(w),planned);
+        let survey=openingPlan.survey;
+        if(!survey || survey.type!==type || survey.worker!==id(w) || distance<survey.distance-1)
+          survey=openingPlan.survey={type,worker:id(w),distance,since:now};
+        if(now-survey.since<12){
+          usedWorkers[id(w)]=true;
+          move(w,{x:x+1,y:y+1});
+          return null;
+        }
+      } else if(scope.canBuildAt(x,y,type.toLowerCase())){
+        delete openingPlan.survey;
+        return {x,y,worker:w};
+      }
+      if(firstHouse)delete openingPlan.houseBuilder;
+      abandonOpeningSite(openingPlan,type);
+    }
+  }
   let anchors = bases.length ? bases.map(b => ({x:b.x,y:b.y})) : [home];
   if (base) anchors=[base];
+  const recoveringWorkshop=type==='Workshop' && S.workshopRetry;
+  if(recoveringWorkshop) anchors=[home];
   if (type==='Watchtower' && base && base.mine) {
     const mine=pos(base.mine);
-    anchors=[{x:(base.x+mine.x)/2,y:(base.y+mine.y)/2}];
+    const length=Math.max(1,dist(base,mine)),bias=S.is2Den && base.id===S.naturalId ? 1.5/length : 0;
+    anchors=[{x:(base.x+mine.x)/2+bias*(mine.x-base.x),y:(base.y+mine.y)/2+bias*(mine.y-base.y)}];
   }
   if(type!=='Castle'&&anchors.length>1) {
     const offset=Math.floor(now/8)%anchors.length;
@@ -2069,12 +2773,30 @@ function placement(type,base) {
       const offset=secondCastle?Math.ceil(index/2)*(index%2?1:-1):index;
       const angle=towardHome+offset*Math.PI*2/n;
       const p={x:Math.round(a.x+Math.cos(angle)*ring-size/2),y:Math.round(a.y+Math.sin(angle)*ring-size/2)};
+      if(recoveringWorkshop && dist(p,S.workshopRetry)<size)continue;
+      if(recoveringWorkshop || (type==='House' && base)){
+        const center={x:p.x-1+size/2,y:p.y-1+size/2};
+        if(memory.some(e=>e.damage>0 && !e.lastPositionCleared && (e.building || now-e.seen<12) && dist(e,center)<Math.max(9,e.range+3)))continue;
+        const mine=bases.find(b=>b.id===S.startingCastleId)?.mine;
+        if(mine && dist(center,pos(mine))+dist(center,home)<dist(home,pos(mine))+size+1)continue;
+      }
       if(secondCastle&&bases[0].mine) {
         const center={x:p.x-1+size/2,y:p.y-1+size/2};
         if(dist(center,pos(bases[0].mine))<=dist(center,a)) continue;
       }
       if (type==='Watchtower' && base && base.mine) {
         const mine=pos(base.mine), dx=mine.x-base.x,dy=mine.y-base.y;
+        // Keep the mine entrances and the full width of the hauling lane clear.
+        if(S.is2Den && base.id===S.naturalId){
+          const center={x:p.x-1+size/2,y:p.y-1+size/2};
+          if(dist(center,mine)<4.4)continue;
+          let blocksLane=false;
+          for(let x=p.x;x<p.x+size;x++)for(let y=p.y;y<p.y+size;y++){
+            const along=Math.max(0,Math.min(1,((x-.5-base.x)*dx+(y-.5-base.y)*dy)/(dx*dx+dy*dy||1)));
+            if(Math.hypot(x-.5-base.x-along*dx,y-.5-base.y-along*dy)<1.7)blocksLane=true;
+          }
+          if(blocksLane)continue;
+        }
         const t=Math.max(0,Math.min(1,((p.x+size/2-base.x)*dx+(p.y+size/2-base.y)*dy)/Math.max(1,dx*dx+dy*dy)));
         if(dist({x:p.x+size/2,y:p.y+size/2},{x:base.x+t*dx,y:base.y+t*dy})<2.5) continue;
       }
@@ -2111,6 +2833,17 @@ function placement(type,base) {
         continue;
       }
       if (crowdsRamp(p.x,p.y,size)) continue;
+      if(type==='Workshop') {
+        // The rally can change sides after the rush. Leave two tiles around
+        // the entire footprint so siege can turn the corner after spawning.
+        let clear=true;
+        for(let x=p.x-2;clear && x<p.x+size+2;x++) for(let y=p.y-2;y<p.y+size+2;y++) {
+          if(x>=p.x && x<p.x+size && y>=p.y && y<p.y+size) continue;
+          if(x<1 || y<1 || x>=scope.getMapWidth()-1 || y>=scope.getMapHeight()-1 ||
+             !scope.positionIsPathable(x,y)) { clear=false; break; }
+        }
+        if(!clear) continue;
+      }
       const w=type==='Castle' && expansionMission ? missionBuilder : builderNear(p,type==='Castle');
       if (!w) return null;
       // The engine only pushes idle blockers. Miners crossing a House site can
@@ -2129,17 +2862,46 @@ function placement(type,base) {
   if (hostileFootprint) S.blockedNaturalFootprint=true;
   return null;
 }
+let castleFight=null;
+function castleSiteWolf(site){
+  const size=scope.getTypeFieldValue('castle','size');
+  return visible.find(e=>e.type==='Wolf' && Math.hypot(
+    Math.max(site.x-1-e.x,0,e.x-(site.x-1+size)),
+    Math.max(site.y-1-e.y,0,e.y-(site.y-1+size)))<e.radius);
+}
+let productionFinished=false, secondBarracksRequested=false;
 function ensure(type,count,base) {
+  if(type==='Castle' && count===3 && expansionMission?.archerSurvey && !expansionMission.covered)return false;
   if (typed(type).length>=count || S.pending[type]) return true;
+  if(type==='Barracks' && typed('Barracks').length===1){
+    if(!productionFinished){
+      secondBarracksRequested=true;
+      return false;
+    }
+    // Keep the next Archer funded after filling this update's production queues.
+    if(budget-reserved<cost('Barracks')+cost('Archer'))return false;
+  }
   if ((type==='Barracks'||type==='Workshop')&&!done('House').length) { blocking='waiting for finished House'; return false; }
   const site=placement(type,base);
   if (!site) { blocking='no visible safe reachable site / builder for '+type; return false; }
   if(type==='Castle') S.viableExpansion={x:site.x+1.5,y:site.y+1.5,time:now};
   const price=cost(type);
+  if(type==='Castle' && count===2 && site.worker===missionBuilder){
+    const wolf=castleSiteWolf(site);
+    if(wolf){
+      reserved=Math.max(reserved,price);
+      blocking='Wolf on Castle site';
+      const bow=army.find(u=>u.getTypeName()==='Archer' && P.edge(ownSnapshots[id(u)],wolf)<=ownSnapshots[id(u)].range);
+      if(bow && P.edge(ownSnapshots[id(site.worker)],wolf)<=2)
+        castleFight={worker:site.worker,bow,target:enemyWrappers.find(u=>id(u)===wolf.id)};
+      return false;
+    }
+  }
   if (budget-(type==='Castle'?0:castleReserve)<price) { reserved=Math.max(reserved,price); blocking='saving '+price+' gold for '+type; return false; }
   scope.order('Build '+type,[site.worker],site);
   if (id(site.worker)===S.scoutId) { S.scoutId=null; S.nextScout=now+C.scoutFrequency; }
   S.pending[type]={x:site.x,y:site.y,worker:id(site.worker),time:now};
+  if(type==='House' && base===home) S.pending.House.fallbackHouse=true;
   if(type==='Castle') castleReserve=0;
   purchases.push(type);
   usedWorkers[id(site.worker)]=true; budget-=price; return true;
@@ -2151,12 +2913,53 @@ const raided=bases.filter(b=>b.finished && b.threats.filter(e=>e.seen===now&&!e.
 // Keep the construction screen in contact while the Wolves are occupied.
 // Reserve its orders before the asset planner can send it to a meeting point.
 const castleScreeners=new Set();
+// Reserve one Worker for a paid tower. Release a threatened builder to defence,
+// and pick the next Worker by travel time and health while the screen fights.
+for(const tower of typed('Watchtower').filter(b=>b.isUnderConstruction() && isTwoDenTower(b))){
+  const key=id(tower),site=pos(tower);
+  const miningNatural=bases.find(b=>b.id===S.naturalId && b.finished);
+  const raiding=visible.filter(e=>e.type==='Wolf' && dist(site,e)<16);
+  const committed=w=>miningNatural && raiding.length && dist(pos(w),miningNatural)<13 &&
+    raiding.some(e=>dist(pos(w),e)<7);
+  S.investments[key].twoDenTower=true;
+  const assigned=workers.filter(w=>w.getCurrentOrderName()==='Repair' && w.getValue('targetUnit')?.id===key && !usedWorkers[id(w)]);
+  const current=assigned.sort((a,b)=>dist(pos(a),site)-dist(pos(b),site)||byId(a,b))[0];
+  if(current){
+    const a=ownSnapshots[id(current)];
+    if(!committed(current) && !visible.some(e=>e.targetId===a.id && e.damage>0 && P.edge(e,a)<=e.range+1 && a.hp<.4*a.maxHP))
+      usedWorkers[a.id]=true;
+    const pressured=visible.some(e=>e.damage>0 && e.targetId===a.id && P.edge(e,a)<=e.range+2);
+    if(assigned.length>=2 || (!pressured && now-S.investments[key].lastProgress<C.stalledBuildSeconds))continue;
+  }
+  delete S.repairs[key];
+  let best=null,score=Infinity;
+  for(const w of workers){
+    const wid=id(w),a=ownSnapshots[wid];
+    if(!['Mine','Stop'].includes(w.getCurrentOrderName()) || committed(w) || wid===S.expansionMission?.builder || recovering[wid]!==undefined || S.mineralScreens?.[wid] ||
+       (S.naturalCrew?.workers.includes(wid) || w.getCurrentOrderName()==='Attack') &&
+       visible.some(e=>e.type==='Wolf' && dist(a,e)<7) ||
+       !builderNear(site,false,[w]) || visible.some(e=>e.damage>0 && e.targetId===wid && P.edge(e,a)<e.range+2))continue;
+    const edge=reachableFrom(w,site.x,site.y);
+    if(!edge || dist(edge,site)>3)continue;
+    const travel=scope.getGroundDistance(w.getX(),w.getY(),edge.x,edge.y);
+    const rank=travel+(1-a.hp/a.maxHP)*18;
+    if(rank<score){best=w;score=rank;}
+  }
+  // Let the current builder keep hammering while relief approaches.
+  if(!best)continue;
+  order('Repair',[best],{unit:tower},1);
+  S.repairs[key]={worker:id(best),time:now};
+  usedWorkers[id(best)]=true;
+}
 function coverFoundation(w,contact) {
   const wid=id(w);
   if(recovering[wid] || S.evacuatingWorkers?.[wid]===now ||
     Object.values(S.repairs).some(r=>r.worker===wid) ||
     /^Build |^Repair$/.test(w.getCurrentOrderName()||'')) return;
-  if(w.getCurrentOrderName()!=='AMove' || !S.naturalCrew.covering?.includes(wid)) move(w,contact,'AMove');
+  if(contactMine(w))return;
+  if(w.getCurrentOrderName()==="Mine" && dist(pos(w),contact)>3 && !visible.some(e=>e.type==="Wolf" && ownSnapshots[e.targetId] && P.edge(e,ownSnapshots[e.targetId])<=e.range+1.5))return;
+  if(screenArchers(w,contact).length) order('Attack',[w],{unit:enemyWrappers.find(e=>id(e)===contact.id)},1);
+  else if(w.getCurrentOrderName()!=='AMove' || !S.naturalCrew.covering?.includes(wid)) move(w,contact,'AMove');
   castleScreeners.add(wid);
   usedWorkers[wid]=true;
 }
@@ -2171,6 +2974,145 @@ if(castleContact && S.naturalCrew?.castle===naturalFoundation.id) {
 }
 const defence = defendAssets();
 const assetGuards = defence.assigned;
+S.wallSeats={};
+const wall=openingPlan?.wall;
+const openingBows=S.openingBows??=[];
+for(const u of army)if(openingBows.length<2 && u.getTypeName()==='Archer' && u.getOrigin()==='trained' && !openingBows.includes(id(u)))openingBows.push(id(u));
+const atPad=type=>wall && typed(type).find(b=>{const q=b.getBuildPosition();return q.x===wall[type].x && q.y===wall[type].y;});
+const wallBarracks=atPad('Barracks'),wallCastle=atPad('Castle'),wallHouse=atPad('House');
+const nearWall=wall ? visible.filter(e=>e.damage>0 && dist(e,wall.pocket)<20) : [];
+if(nearWall.some(e=>e.type==='Wolf'))S.lastWallWolf=now;
+const wallWindow=!S.launched && (S.lastWallWolf===undefined ? now<200 : now-S.lastWallWolf<18) && now<360;
+const wallReady=wallWindow && wallBarracks && !wallBarracks.isUnderConstruction() && wallHouse &&
+  (wallCastle || (!openingPlan.completed.Castle && !nearWall.length)) && !nearWall.some(e=>e.type!=='Wolf');
+// Only take short approaches. If a Wolf can reach the seat or intercept the
+// approach, return the Archer to the regular defence and retreat controllers.
+function screenedFromWolf(point,foe){
+  const length=dist(point,foe);
+  if(length<2)return false;
+  return workers.some(w=>{
+    const p=pos(w),t=((p.x-point.x)*(foe.x-point.x)+(p.y-point.y)*(foe.y-point.y))/(length*length);
+    return t>0 && t<1 && Math.hypot(p.x-point.x-t*(foe.x-point.x),p.y-point.y-t*(foe.y-point.y))<1.25;
+  });
+}
+function safeWallStep(from,to,threats=nearWall){
+  if(!scope.positionIsPathable(Math.ceil(to.x),Math.ceil(to.y)))return false;
+  const length=dist(from,to);
+  if(length>10 || !scope.isReachable(Math.ceil(from.x),Math.ceil(from.y),Math.ceil(to.x),Math.ceil(to.y)))return false;
+  const route=scope.getGroundDistance(from.x,from.y,to.x,to.y);
+  if(length>1 && (route<=0 || route>length+2.1))return false;
+  for(const e of threats){
+    const along=Math.max(0,Math.min(1,((e.x-from.x)*(to.x-from.x)+(e.y-from.y)*(to.y-from.y))/Math.max(.01,length*length)));
+    const q={x:from.x+along*(to.x-from.x),y:from.y+along*(to.y-from.y)};
+    if(dist(e,q)<3.1 && scope.getGroundDistance(e.x,e.y,q.x,q.y)<3.5 &&
+       !(length<.9 && screenedFromWolf(from,e)))return false;
+    // Do not take a path around a building into a Wolf hidden by the straight-line test.
+    if(length>1 && route>length+.8 && dist(e,from)+dist(e,to)<route+4)return false;
+  }
+  return true;
+}
+// Reserve the next few tiles of each approaching Worker's actual path. Paths
+// are stored destination-first and can turn around the Barracks or Castle.
+function incomingWorkerLanes(anchors){
+  const lanes=[];
+  for(const w of workers){
+    const path=w.getValue('path');
+    let from=pos(w),remaining=6;
+    if(!path?.length || !anchors.some(anchor=>dist(from,anchor)<=20))continue;
+    for(let i=path.length-1;i>=0 && remaining>0;i--){
+      const dx=path[i].px-from.x,dy=path[i].py-from.y,length=Math.hypot(dx,dy);
+      if(!length)continue;
+      const fraction=Math.min(1,remaining/length);
+      lanes.push({from,dx:dx*fraction,dy:dy*fraction,clearance:w.getFieldValue('radius')+.35});
+      from={x:path[i].px,y:path[i].py};remaining-=length;
+    }
+  }
+  return lanes;
+}
+const buildingIds=new Set(buildings.map(id));
+const buildingAttackers=visible.filter(e=>e.type==='Wolf' && buildingIds.has(e.targetId));
+const laneAnchors=wallReady?[wall.pocket,...buildingAttackers]:buildingAttackers;
+const workerLanes=laneAnchors.length ? incomingWorkerLanes(laneAnchors) : [];
+function blocksWorkerLane(point,radius){
+  return workerLanes.some(({from,dx,dy,clearance})=>{
+    const t=Math.max(0,Math.min(1,((point.x-from.x)*dx+(point.y-from.y)*dy)/(dx*dx+dy*dy)));
+    return Math.hypot(point.x-from.x-t*dx,point.y-from.y-t*dy)<radius+clearance;
+  });
+}
+for(const u of army){
+  if(forwardMembers.has(id(u)) || u.getTypeName()!=='Archer')continue;
+  const uid=id(u),bow=ownSnapshots[uid];
+  const p=pos(u),occupied=Object.values(S.wallSeats);
+  const attacker=buildingAttackers.filter(e=>P.edge(bow,e)<=bow.range+10)
+    .sort((a,b)=>a.hp-b.hp || dist(p,a)-dist(p,b) || a.id-b.id)[0];
+  if(attacker){
+    const range=bow.range+bow.radius+attacker.radius;
+    if(dist(p,attacker)<=range){
+      S.wallSeats[uid]=p;
+      delete S.orders[uid];
+      if(u.getCurrentOrderName()!=='Attack' || bow.targetId!==attacker.id)
+        scope.order('Attack',[u],{unit:enemyWrappers.find(e=>id(e)===attacker.id)});
+      continue;
+    }
+    // Look just inside bow range for a short, safe firing approach.
+    const posts=[];
+    for(let x=Math.ceil(attacker.x-range);x<=attacker.x+range;x++){
+      for(let y=Math.ceil(attacker.y-range);y<=attacker.y+range;y++){
+        const q={x,y},distance=dist(q,attacker);
+        if(distance>range-.2 || distance<range-1.7 || blocksWorkerLane(q,bow.radius) ||
+          occupied.some(other=>dist(other,q)<1.1))continue;
+        posts.push(q);
+      }
+    }
+    posts.sort((a,b)=>dist(p,a)-dist(p,b) || a.x-b.x || a.y-b.y);
+    const threats=visible.filter(e=>e.damage>0 && dist(p,e)<20);
+    const post=posts.find(q=>safeWallStep(p,q,threats));
+    if(post){
+      S.wallSeats[uid]=post;
+      delete S.orders[uid];
+      scope.order('Move',[u],post);
+      continue;
+    }
+  }
+  if(!wallReady || !openingBows.includes(uid))continue;
+  // Prefer the protected side of the active Worker fight. Retain a firing
+  // position while it still has a screen, including between volleys.
+  let seats=wall.cover;
+  const wolf=nearWall.filter(e=>e.type==='Wolf').sort((a,b)=>dist(p,a)-dist(p,b)||a.id-b.id)[0];
+  if(wolf && dist(p,wolf)<12){
+    const score=q=>(screenedFromWolf(q,wolf)?-4:0)+(dist(p,q)<.85?-1.5:0)+Math.abs(dist(q,wolf)-4.7)*.45;
+    seats=seats.slice().sort((a,b)=>score(a)-score(b));
+  }
+  // When Workers make contact at the crossing, cover their actual target.
+  // Stay behind the screen and stop moving as soon as the shot is available.
+  const fight=nearWall.filter(e=>e.type==='Wolf' && workers.some(w=>dist(pos(w),e)<2.8) &&
+    dist(e,wall.pocket)<15).sort((a,b)=>dist(p,a)-dist(p,b)||a.id-b.id)[0];
+  if(fight){
+    const range=ownSnapshots[uid].range+ownSnapshots[uid].radius+fight.radius;
+    const support=[p,...seats];
+    for(const w of workers){
+      const front=pos(w),length=dist(front,fight);
+      if(length<.2 || length>3)continue;
+      const dx=(front.x-fight.x)/length,dy=(front.y-fight.y)/length;
+      for(const offset of [0,1.25,-1.25]){
+        support.push({x:Math.floor(fight.x+dx*(range-.7)-dy*offset)+.5,
+          y:Math.floor(fight.y+dy*(range-.7)+dx*offset)+.5});
+      }
+    }
+    const usable=support.filter(q=>dist(q,fight)<=range-.1 && dist(q,fight)>2.5 && screenedFromWolf(q,fight));
+    usable.sort((a,b)=>dist(p,a)-dist(p,b));
+    seats=usable.concat(seats);
+  }
+  const radius=ownSnapshots[uid].radius;
+  const seat=seats.find(q=>!blocksWorkerLane(q,radius) &&
+    (dist(p,q)>.85 || !blocksWorkerLane(p,radius)) &&
+    occupied.every(other=>dist(other,q)>=1.1) && safeWallStep(p,q));
+  if(!seat)continue;
+  S.wallSeats[uid]=seat;
+  delete S.orders[uid];
+  if(dist(p,seat)>.85)scope.order('Move',[u],seat);
+  else if(u.getCurrentOrderName()!=='Hold Position')scope.order('Hold Position',[u]);
+}
 if (assetGuards.has(S.scoutId) || defence.managedWorkers.has(S.scoutId)) S.scoutId=null;
 if (S.raiderOpening) {
   runRaiderOpening();
@@ -2201,11 +3143,15 @@ if(S.naturalId && !byID[S.naturalId]) {
   delete S.naturalId; delete S.naturalHold;
 }
 if(done('Castle').length>=2) S.retakeNatural=false;
-const preparingThird=opening.preparingSiege();
+const preparingThird=opening.preparingSiege() && !expansionMission?.covered;
 const saveFirstCat=preparingThird && !emergency && army.filter(u=>u.getTypeName()==='Archer').length>=C.archersPerCatapult;
 const castleHousing=typed('Castle').filter(b=>b.isUnderConstruction() &&
   b.getValue('buildTicksLeft')<=scope.getTypeFieldValue('house','buildTime')).length*scope.getTypeFieldValue('castle','supplyProvided');
-const pendingSupply=typed('House').filter(b=>b.isUnderConstruction()).length*10+(S.pending.House?10:0)+castleHousing;
+const unfinishedHouses=typed('House').filter(b=>b.isUnderConstruction());
+const stalledHouse=b=>now-S.investments[id(b)].workedAt>=C.stalledBuildSeconds*2;
+const needsHomeHouse=capacity-supply<=2 && unfinishedHouses.some(stalledHouse) &&
+  !unfinishedHouses.some(b=>!stalledHouse(b) || id(b)===S.fallbackHouse);
+const pendingSupply=(needsHomeHouse?0:unfinishedHouses.length*10)+(S.pending.House?10:0)+castleHousing;
 // Keep mining while the first surveyor/builder leaves, and prepare transfers as soon
 // as the next Castle is paid for. A Castle takes two worker training cycles to finish.
 const incomingMines=bases.filter(b=>coveredCastle(b.id) && !b.finished&&b.mine&&!S.investments[b.id]?.waitingForDefense).length;
@@ -2231,7 +3177,10 @@ if (bases.length>1) { S.proxyOpening=false; S.blockedNaturalFootprint=false; }
 const holdNatural=S.proxyOpening && army.length<8;
 if (S.proxyOpening) targets.Barracks=2;
 const firstNatural=opening.firstNatural();
-const savingForFirstNatural=firstNatural && bases.length===1 && !S.pending.Castle;
+const unpaidNatural=S.pending.Castle && bases.length===1 &&
+  byID[S.pending.Castle.worker]?.getCurrentOrderName()!=='Build Castle';
+if(unpaidNatural) castleReserve=reserved=cost('Castle');
+const savingForFirstNatural=firstNatural && bases.length===1 && (!S.pending.Castle || unpaidNatural);
 const workerTarget=savingForFirstNatural?12:Math.min(C.maxWorkers,Math.max(C.workerPriorityFloor,
   (safeBases.length+incomingMines)*C.workersPerMine+surveyWorker));
 // Cover the next production cycles while a worker travels and builds the House.
@@ -2244,7 +3193,7 @@ const supplyBuffer=Math.max(3,Math.ceil(C.housingLeadSeconds*(supplyRate('Barrac
 // natural, keep its 350 gold ahead of an early second House.
 if(!holdNatural && S.commander?.objective==='expand' && !raided && !emergency && !S.pending.Castle && bases.length<targets.Castle) castleReserve=cost('Castle');
 const naturalHousing=firstNatural && done('Castle').length===1 && typed('House').length>=1;
-if (!typed('House').length || (!naturalHousing && capacity+pendingSupply<cap && capacity+pendingSupply-supply<supplyBuffer)) ensure('House',typed('House').length+1);
+if (!typed('House').length || (!naturalHousing && capacity+pendingSupply<cap && capacity+pendingSupply-supply<supplyBuffer)) ensure('House',typed('House').length+1,needsHomeHouse?home:undefined);
 // Two working Barracks can spend every delivery while vision of a Castle footprint
 // flickers. Keep the price available during a short, adequately defended survey.
 const fundingNatural=C.emergencySecondBarracks && S.phase===1 && typed('Castle').length===1 &&
@@ -2261,16 +3210,27 @@ if(C.emergencySecondBarracks && S.phase===1 && now<300 &&
 }
 const rushBarracks=C.emergencySecondBarracks && S.phase===1 && S.rushDefenseUntil>now &&
   done('Barracks').length===1 && typed('Barracks').length<2 && !S.pending.Barracks;
+const wolfNatural=S.is2Den && bases.find(b=>b.id===S.naturalId);
+const wolfDefense=wolfNatural && (S.phase<=2 || now-S.wolfOpenings[S.is2Den.owner].lastContact<45);
+const needWolfBarracks=wolfDefense && typed('Barracks').length<2;
+const wolfTowerNeeded=wolfDefense && !typed('Watchtower').some(b=>dist(pos(b),wolfNatural)<14);
+const deferWorkshop=needWolfBarracks || wolfTowerNeeded;
+if(typed('Workshop').length)delete S.workshopRetry;
+if(S.workshopRetry && !deferWorkshop && targets.Workshop && !S.pending.Workshop){
+  if(!ensure('Workshop',1)) reserved=Math.max(reserved,cost('Workshop'));
+}
+if(wolfTowerNeeded && !S.pending.Watchtower) ensure('Watchtower',typed('Watchtower').length+1,wolfNatural);
+if(needWolfBarracks && (!wolfTowerNeeded || S.pending.Watchtower)) ensure('Barracks',2);
 const rebuildingForRetake=S.retakeNatural && done('Barracks').length<2;
 if(S.proxyOpening || rushBarracks || rebuildingForRetake) ensure('Barracks',2);
 // Siege breaks the forward production and covers a delayed expansion.
-if (opening.allowEarlyWorkshop && S.proxyOpening && done('Barracks').length>=2 && army.length>=4 &&
+if (opening.allowEarlyWorkshop && !deferWorkshop && S.proxyOpening && done('Barracks').length>=2 && army.length>=4 &&
     budget>=cost('Workshop')+cost('Archer')) ensure('Workshop',1);
 const distantNatural=bases.find(b=>b.id===S.naturalId && dist(b,start)>24);
 // Close raiders need immediate Archer replacements while the Workshop would build.
 if (distantNatural && memory.some(e=>e.type==='Wolf' && dist(e,distantNatural)<24)) S.naturalWolfRaid=true;
 const coverNatural=distantNatural && !S.naturalWolfRaid;
-if (opening.allowEarlyWorkshop && coverNatural && S.phase<=2 &&
+if (opening.allowEarlyWorkshop && !deferWorkshop && coverNatural && S.phase<=2 &&
     byID[distantNatural.id].getValue('buildTicksLeft')<=scope.getTypeFieldValue('castle','buildTime')/2)
   ensure('Workshop',1);
 const exposedExpansion=bases.find(b=>!b.finished && bases.length>2 && b.id!==S.naturalId &&
@@ -2368,6 +3328,7 @@ workers.forEach(w => {
 });
 const {militia,workerDefense}=defendWorkers(openingCastle);
 staffNaturalScreen();
+holdArcherScreen();
 directGuardArchers(militia);
 // Rebalance active mines as defence releases Workers. Assigned transfers already
 // count at their destination, including miners still travelling there.
@@ -2451,6 +3412,15 @@ S.commander=selectCommanderObjective(S.commander,{
   workerSupply:workers.length*scope.getTypeFieldValue('worker','supply'),
   cheapestCombatSupply:Math.min(scope.getTypeFieldValue('archer','supply'),scope.getTypeFieldValue('catapult','supply'))
 },C.commander);
+// After a successful defense, use the probe's contact history to release the
+// mobile group while a local detachment continues to cover any visible raid.
+const postRaidWindow=S.perimeter?.lastContact && now-S.perimeter.lastContact<90;
+if(!wasAttacking && postRaidWindow && tradeLead>=750 && army.length>=20 &&
+  done('Castle').length>=3 && !emergency && !expansionMission &&
+  !visible.some(e=>!e.building && e.type!=='Worker' && e.damage>0 &&
+    bases.some(b=>b.finished && dist(b,e)<12))) {
+  S.commander={objective:'attack',reason:'counterattack after perimeter contact',peak:combatSupply};
+}
 const objective=S.commander.objective;
 const attacking=objective==='attack';
 if (attacking && !wasAttacking) delete trade.beforeRaid;
@@ -2463,7 +3433,7 @@ const forgeSlots=supply>=C.secondForgeSupply?2:Number(supply>=C.forgeSupply);
 const assignedResearch=new Set();
 // An idle Forge at the supply threshold can use gold held for an unplaced Castle.
 if(S.economicTech && forgeSlots) scheduleForgeResearch();
-if(expansionMission && missionBuilder && army.some(u=>dist(pos(u),expansionMission)<12))
+if(expansionMission && missionBuilder && (independentNatural || army.some(u=>dist(pos(u),expansionMission)<12)))
   ensure('Castle',expansionMission.number);
 else if(expansionWindow || (startMiningBase && !emergency && !rushBarracks)) ensure('Castle',targets.Castle);
 // Keep expansion funds across gaps in vision. Purchases above the reserve may proceed.
@@ -2564,10 +3534,13 @@ if(staffExpansion) production.Worker();
 for(const type of C.commander.priority[objective]) {
   if(type!=='Worker' || !staffExpansion) production[type]();
 }
+productionFinished=true;
+if(secondBarracksRequested)ensure('Barracks',2);
 if(!forgeSlots) scheduleTech();
 if (!emergency && !rushBarracks) {
   for (const type of ['Workshop','Barracks','Castle']) {
     if (typed(type).length>=targets[type] || S.pending[type]) continue;
+    if(type==='Workshop' && deferWorkshop) continue;
     if(type==='Barracks' && S.phase>=4 && typed('Barracks').length>=2 && !S.filledThreeBases) { blocking='staffing three mines before additional Barracks'; break; }
     if(type==='Barracks' && fundDefenders) { blocking='filling idle Barracks under threat'; break; }
     if (type==='Castle') {
@@ -2647,7 +3620,7 @@ if(!expansionMission && (bases.length>=4 || typed('Castle').length>=targets.Cast
   const fullHealth = u => u.getCurrentHP() >= u.getEffectiveValue('hp');
   const scoutWorkers = needsSurvey ? workers.filter(fullHealth) : workers;
   const surveyor=needsSurvey&&workers.length>=8?builderNear(home,false,scoutWorkers):null;
-  scout=surveyor || (!attacking && army.find(u=>!assetGuards.has(id(u))&&u.getTypeName()==='Archer'&&(needsSurvey ? fullHealth(u) : u.getCurrentHP()>=u.getEffectiveValue('hp')*0.7)&&!String(S.assignment[id(u)]).startsWith('defend:'))) || (!army.length&&workers.length>=9?builderNear(home,false,scoutWorkers):null);
+  scout=surveyor || (!attacking && army.find(u=>!forwardMembers.has(id(u)) && !S.wallSeats[id(u)] && !assetGuards.has(id(u))&&u.getTypeName()==='Archer'&&(needsSurvey ? fullHealth(u) : u.getCurrentHP()>=u.getEffectiveValue('hp')*0.7)&&!String(S.assignment[id(u)]).startsWith('defend:'))) || (!army.length&&workers.length>=9?builderNear(home,false,scoutWorkers):null);
   if(scout) { S.scoutId=id(scout); S.scoutSince=now; S.scoutIndex++; delete S.jobs[id(scout)]; }
   else S.nextScout=now+5;
 }
@@ -2713,16 +3686,129 @@ if(!rebuildingForRetake && (openingCastle || fundedSite)) {
 } else if(naturalSite && S.naturalHold && now<S.naturalHold.until && naturalSite.threats.some(e=>e.seen===now && dist(e,naturalSite)<15)) {
   S.naturalHold.until=now+20;
 }
-const commitNatural=!attacking && S.naturalHold && now<S.naturalHold.until && !rebuildingForRetake;
+const commitNatural=!independentNatural && !attacking && S.naturalHold && now<S.naturalHold.until && !rebuildingForRetake;
 if(commitNatural && army.some(u=>id(u)===S.scoutId)) { S.scoutId=null; S.nextScout=now+10; }
-const readyArmy=army.filter(u=>id(u)!==S.scoutId && !assetGuards.has(id(u)));
-const threats=bases.filter(b=>!expansionMission && !attacking && !commitNatural && b.defenseDemand>12).sort((a,b)=>b.defenseDemand-a.defenseDemand||a.id-b.id);
+// A perimeter Archer belongs to its local group. Recall it on contact and
+// let the combat allocator take priority as soon as it rejoins the line.
+function perimeterProbe() {
+  const state=S.perimeter || (S.perimeter={next:0,losses:0,contacts:0,sorties:0});
+  const unit=byID[state.unit];
+  const sites=bases.filter(b=>b.finished && b.mine);
+  if(state.unit!=null && !unit) {
+    state.losses++;
+    state.next=now+90;
+    state.unit=null;
+  }
+  if(unit) {
+    const site=sites.find(b=>b.id===state.base);
+    const close=visible.some(e=>e.damage>0 && dist(e,pos(unit))<Math.max(12,e.range+6));
+    if(close && !state.returning) {state.contacts++;state.lastContact=now;}
+    if(close || attacking || !site || unit.getCurrentHP()<unit.getEffectiveValue('hp')*.8) state.returning=true;
+    if(assetGuards.has(id(unit)) || S.scoutId===id(unit) || (state.returning && dist(pos(unit),site||home)<7)) {
+      state.unit=null;
+      state.next=now+20;
+      return null;
+    }
+    move(unit,state.returning ? site||home : state.point);
+    return id(unit);
+  }
+  if(attacking || sites.length<3 || now<state.next || state.losses>=2) return null;
+  state.next=now+5;
+  const enemy=enemyStarts[0];
+  if(!enemy) return null;
+  const archers=army.filter(u=>u.getTypeName()==='Archer' && !assetGuards.has(id(u)) && !S.wallSeats[id(u)] && id(u)!==S.scoutId);
+  for(const site of sites.sort((a,b)=>dist(a,enemy)-dist(b,enemy)||a.id-b.id)) {
+    const nearby=archers.filter(u=>dist(pos(u),site)<14);
+    if(nearby.length<10 || visible.some(e=>e.damage>0 && dist(e,site)<23)) continue;
+    const bearing=Math.atan2(enemy.y-site.y,enemy.x-site.x);
+    for(const offset of [0,0.5,-0.5,1,-1]) {
+      const point={x:Math.round(site.x+16*Math.cos(bearing+offset)),y:Math.round(site.y+16*Math.sin(bearing+offset))};
+      if(point.x<1 || point.y<1 || point.x>=scope.getMapWidth()-1 || point.y>=scope.getMapHeight()-1 || !scope.positionIsPathable(point.x,point.y)) continue;
+      const scout=nearby.filter(u=>u.getCurrentHP()>=u.getEffectiveValue('hp')).sort((a,b)=>dist(pos(a),point)-dist(pos(b),point)||byId(a,b))[0];
+      if(!scout || !onWalkableField(scout)) continue;
+      const length=scope.getGroundDistance(Math.ceil(scout.getX()),Math.ceil(scout.getY()),point.x,point.y);
+      if(!(length>0 && length<=22) || memory.some(e=>e.damage>0 && now-e.seen<15 && dist(e,point)<12)) continue;
+      Object.assign(state,{unit:id(scout),base:site.id,point,returning:false,sorties:state.sorties+1});
+      move(scout,point);
+      return id(scout);
+    }
+  }
+  return null;
+}
+const perimeterId=perimeterProbe();
+const readyArmy=army.filter(u=>!forwardMembers.has(id(u)) && id(u)!==perimeterId && !S.wallSeats[id(u)] && id(u)!==S.scoutId && !assetGuards.has(id(u)));
+const threats=bases.filter(b=>(!expansionMission || independentNatural) && !attacking && !commitNatural && b.defenseDemand>12).sort((a,b)=>b.defenseDemand-a.defenseDemand||a.id-b.id);
 const desired={};
 for (const [contact,plan] of Object.entries(S.assetDefence)) {
   for (const guard of plan.guards) desired[guard]='asset-defence:'+contact;
 }
 let available=readyArmy.slice();
-const relief=S.relief=forecastBaseRelief(available);
+// Suspend distant army missions when the measured time to assemble a
+// power-matched group is longer than the raid's time to reach the miners.
+function lateRaidRecall() {
+  const sites=bases.filter(b=>b.finished && b.mine);
+  if(sites.length<3 || army.length<14) return null;
+  let worst=null;
+  for(const base of sites) {
+    const miners=workers.filter(w=>dist(pos(w),base)<13);
+    if(miners.length<4) continue;
+    const enemies=visible.filter(e=>!e.building && e.type!=='Worker' && !e.flying && e.damage>0 &&
+      dist(e,base)<29 && !sites.some(b=>dist(b,e)<dist(base,e)));
+    if(enemies.length<6) continue;
+    const power=enemies.reduce((sum,e)=>sum+P.power(e),0);
+    const enemyETA=Math.max(0,Math.min(...enemies.map(e=>Math.min(...miners.map(w=>P.edge(e,ownSnapshots[id(w)])-e.range))/Math.max(.1,e.speed))));
+    const candidates=army.map(u=>ownSnapshots[id(u)]).filter(a=>a.ground)
+      .map(a=>({a,eta:Math.max(0,dist(a,base)-a.range-5)/Math.max(.1,a.speed)}))
+      .sort((a,b)=>a.eta-b.eta||a.a.id-b.a.id);
+    let cover=base.support,readyAt=Infinity;
+    for(const {a,eta} of candidates) {
+      cover+=P.power(a);
+      if(cover>=power*1.3) {readyAt=eta;break;}
+    }
+    if(readyAt<=enemyETA+2) continue;
+    if(!worst || power>worst.power) worst={base:base.id,power,time:now};
+  }
+  if(worst) S.lateRaid=worst;
+  const warning=S.lateRaid;
+  if(!warning || now-warning.time>=17) return null;
+  const site=sites.find(b=>b.id===warning.base);
+  if(!site) return null;
+  const team=available.filter(u=>!visible.some(e=>e.damage>0 && dist(e,site)>29 &&
+    P.edge(ownSnapshots[id(u)],e)<=Math.max(ownSnapshots[id(u)].range,e.range)))
+    .sort((a,b)=>dist(pos(a),site)/ownSnapshots[id(a)].speed-dist(pos(b),site)/ownSnapshots[id(b)].speed||byId(a,b));
+  const ids=[];
+  let power=site.support+army.filter(u=>assetGuards.has(id(u)) && dist(pos(u),site)<14)
+    .reduce((s,u)=>s+P.power(ownSnapshots[id(u)]),0);
+  for(const u of team) {
+    if(power>=warning.power*1.45) break;
+    power+=P.power(ownSnapshots[id(u)]);
+    ids.push(id(u));
+  }
+  return ids.length ? {time:now,base:site.id,units:ids,hold:[]} : null;
+}
+// Escalate to arrival-time defense when a raid has demonstrated that it can
+// kill miners in quick succession. A single lost surveyor is not a mine raid.
+function observedFastMiningLoss() {
+  if(S.fastMiningLoss) return true;
+  const sites=bases.filter(b=>b.finished && b.mine);
+  if(sites.length<3 || army.length<10) return false;
+  const last=S.recentMinerDeath || (S.recentMinerDeath={});
+  for(const [wid,site] of Object.entries(S.exposedMiners || {})) {
+    if(byID[wid]) continue;
+    if(now-last[site]<=10) {S.fastMiningLoss={site:Number(site),time:now};return true;}
+    last[site]=now;
+  }
+  const exposed=S.exposedMiners={};
+  // The home and nearest mining expansion already use dedicated defense.
+  const outer=sites.slice().sort((a,b)=>dist(a,home)-dist(b,home)||a.id-b.id).slice(2);
+  const raids=outer.filter(b=>visible.some(e=>!e.building && e.type!=='Worker' && e.damage>0 && dist(e,b)<22));
+  for(const w of workers) {
+    const site=raids.slice().sort((a,b)=>dist(pos(w),a)-dist(pos(w),b)||a.id-b.id)[0];
+    if(site && dist(pos(w),site)<13) exposed[id(w)]=site.id;
+  }
+  return false;
+}
+const relief=S.relief=(observedFastMiningLoss() && lateRaidRecall()) || forecastBaseRelief(available);
 const reliefBase=relief && bases.find(b=>b.id===relief.base);
 if(relief?.units.length && reliefBase) {
   for(const u of available) if(relief.units.includes(id(u)) || relief.hold.includes(id(u))) desired[id(u)]='relief';
@@ -2763,7 +3849,44 @@ if(!expansionMission && !commitNatural && counterTarget) {
   S.squads.counter.objective={x:counterTarget.x,y:counterTarget.y};
 }
 const unfinishedBase=bases.find(b=>!b.finished);
-const escortPoint=expansionMission || (commitNatural ? S.naturalHold : unfinishedBase || securedGoal || (needsSurvey && S.escortPoint && now-S.escortPoint.time<16 && budget>=200 ? S.escortPoint : null));
+if(independentNatural && missionBuilder && bases.length<expansionMission.number && !S.pending.Castle) {
+  const site=S.viableExpansion;
+  let goal=site && site.time===now ? site : expansionMission;
+  if(goal===expansionMission){
+    const pad=openingPlan?.mine===expansionMission.mine && openingPlan.castle;
+    if(pad) goal={x:pad.x+1,y:pad.y+1};
+    else if(dist(pos(missionBuilder),expansionMission)<5 || expansionMission.surveySince!==undefined){
+      expansionMission.surveySince??=now;
+      const angle=Math.atan2(home.y-goal.y,home.x-goal.x)+Math.floor((now-expansionMission.surveySince)/5)*Math.PI/4;
+      goal={x:goal.x+7*Math.cos(angle),y:goal.y+7*Math.sin(angle)};
+    }
+  }
+  if(dist(pos(missionBuilder),goal)>3) move(missionBuilder,goal);
+}
+const escortPoint=independentNatural ? null : expansionMission || (commitNatural ? S.naturalHold : unfinishedBase || securedGoal || (needsSurvey && S.escortPoint && now-S.escortPoint.time<16 && budget>=200 ? S.escortPoint : null));
+// Keep a fighting group at the exposed mine when the expansion escort
+// crosses to the other side of the economy.
+const producing=bases.filter(b=>b.finished && b.mine);
+const recentRaid=producing.map(base=>{
+  const enemies=memory.filter(e=>!e.building && e.type!=='Worker' && e.damage>0 &&
+    !e.lastPositionCleared && now-e.seen<12 && dist(e,base)<30 &&
+    !producing.some(other=>dist(e,other)<dist(e,base)));
+  return {base,power:enemies.reduce((sum,e)=>sum+observedPower(e),0),count:enemies.length};
+}).filter(r=>r.count>=3).sort((a,b)=>b.power-a.power||a.base.id-b.base.id)[0];
+const isolatedMine=!attacking && escortPoint && producing.filter(b=>dist(b,escortPoint)>25)
+  .sort((a,b)=>dist(a,enemyStarts[0]||home)-dist(b,enemyStarts[0]||home)||a.id-b.id)[0];
+const protectedMine=recentRaid?.base || isolatedMine;
+if(protectedMine && producing.length>=3 && readyArmy.length>=15) {
+  let count=Math.ceil(readyArmy.length*.5);
+  if(recentRaid) {
+    const powerPerUnit=totalPower/army.length;
+    count=Math.min(available.length,Math.ceil(Math.max(0,recentRaid.power*1.35-protectedMine.support)/powerPerUnit));
+  }
+  const guards=available.slice().sort((a,b)=>dist(pos(a),protectedMine)-dist(pos(b),protectedMine)||byId(a,b)).slice(0,count);
+  for(const u of guards) desired[id(u)]='mine-guard';
+  available=available.filter(u=>desired[id(u)]!=='mine-guard');
+  S.squads['mine-guard']={state:'defend',since:now,objective:{x:protectedMine.x,y:protectedMine.y}};
+}
 if(!attacking && escortPoint && (expansionMission || commitNatural || (S.phase<=3 && available.length>=4 && (!raided || (securedGoal && available.length>=8))))) {
   const escortCount=Math.min(securedGoal?12:7,Math.floor(available.length/2));
   const escorts=expansionMission || commitNatural ? available.slice() : available.filter(u=>u.getTypeName()==='Archer').sort((a,b)=>
@@ -2775,8 +3898,8 @@ if(!attacking && escortPoint && (expansionMission || commitNatural || (S.phase<=
   S.squads.escort.objective={x:escortPoint.x,y:escortPoint.y};
   if(expansionMission && missionBuilder && !S.pending.Castle && !unfinishedBase && escorts.length) {
     const lead=escorts.slice().sort((a,b)=>dist(pos(a),escortPoint)-dist(pos(b),escortPoint))[0];
-    const point=dist(pos(lead),escortPoint)<9 ? escortPoint : pos(lead);
-    if(dist(pos(missionBuilder),point)>3) move(missionBuilder,point);
+    const point=expansionMission.archerSurvey ? expansionMission.waypoint : dist(pos(lead),escortPoint)<9 ? escortPoint : pos(lead);
+    if(point && dist(pos(missionBuilder),point)>3) move(missionBuilder,point);
   }
 }
 const reserveCount=!attacking && readyArmy.length>=C.reserveMinArmy?Math.floor(readyArmy.length*C.reserveFraction):0;
@@ -2855,12 +3978,63 @@ if(push) {
     else push=S.forwardPush=null;
   }
 }
+function workshopExit(workshop,goal) {
+  const center=pos(workshop),key=id(workshop);
+  const exits=S.siegeExits || (S.siegeExits={});
+  const state=exits[key] || (exits[key]={check:0,atWorkshop:{}});
+  if(state.fielded) return state.point;
+  // A single failed path to a busy mine is not evidence of a bad spawn
+  // side once this Workshop has actually delivered siege into the field.
+  for(const u of army) {
+    if(u.getTypeName()!=='Catapult') continue;
+    const distance=dist(pos(u),center);
+    if(distance<6) state.atWorkshop[id(u)]=true;
+    if(distance>=10 && state.atWorkshop[id(u)]) state.fielded=true;
+  }
+  if(state.fielded) return state.point;
+  if(now<state.check) return state.point;
+  state.check=now+5;
+  const nearby=army.filter(u=>u.getTypeName()==='Catapult' && dist(pos(u),center)<6);
+  const destination=bases.filter(b=>b.finished && dist(b,center)>12)
+    .sort((a,b)=>dist(a,goal)-dist(b,goal)||a.id-b.id)[0];
+  if(!nearby.length || !destination) return state.point;
+  // Test walkable ground beside the base, not the occupied Castle tile.
+  const sample=workers.filter(w=>onWalkableField(w) && dist(pos(w),destination)<10)
+    .sort((a,b)=>dist(pos(a),destination)-dist(pos(b),destination)||byId(a,b))[0];
+  if(!sample) return state.point;
+  const target=pos(sample);
+  const walk=p=>scope.getGroundDistanceForType(Math.ceil(p.x),Math.ceil(p.y),Math.ceil(target.x),Math.ceil(target.y),'catapult');
+  const usable=p=>walk(p)>=dist(p,target)-3;
+  const stuck=nearby.some(u=>!usable(pos(u)));
+  if(!stuck) return state.point;
+  const toward=Math.atan2(target.y-center.y,target.x-center.x);
+  for(const offset of [0,.5,-.5,1,-1,1.5,-1.5,2,-2,2.5,-2.5,Math.PI]){
+    const angle=toward+offset;
+    const dx=Math.cos(angle),dy=Math.sin(angle);
+    const scale=(workshop.getFieldValue('size')/2+1)/Math.max(Math.abs(dx),Math.abs(dy));
+    const p={x:Math.round(center.x+dx*scale),y:Math.round(center.y+dy*scale)};
+    if(![0,1].every(ix=>[0,1].every(iy=>scope.positionIsPathable(p.x+ix,p.y+iy))) || !usable(p))continue;
+    state.point=p;
+    return p;
+  }
+  return state.point;
+}
 const militaryRally=commitNatural?S.naturalHold:rally;
 const rallyOrigin=readyArmy.find(onWalkableField)||workers.find(onWalkableField);
-if(rallyOrigin) for(const b of done('Barracks').concat(done('Workshop'))) {
-  const key='militaryRally'+id(b), point={x:Math.floor(militaryRally.x),y:Math.floor(militaryRally.y)};
+if(rallyOrigin && !S.groupedScout.forward) for(const b of done('Barracks').concat(done('Workshop'))) {
+  const key='militaryRally'+id(b);
+  // The rally selects which side a trained unit appears on. Keep this
+  // Barracks pointed into the pocket even while Wolves are at the wall.
+  const covered=b===wallBarracks && !!wall;
+  const point=covered ? wall.pocket :{x:Math.floor(militaryRally.x),y:Math.floor(militaryRally.y)};
+  if(b.getTypeName()==='Workshop') {
+    // A Catapult can fit in a pocket beside production which has no exit
+    // wide enough to join its squad. The building rally chooses its spawn side.
+    const exit=workshopExit(b,point);
+    if(exit) {point.x=exit.x;point.y=exit.y;}
+  }
   if(S[key]?.x===point.x && S[key]?.y===point.y) continue;
-  const dest=reachableFrom(rallyOrigin,point.x,point.y);
+  const dest=covered ? point : reachableFrom(rallyOrigin,point.x,point.y);
   if(dest && dist(dest,point)<7) { scope.order('Move',[b],dest); S[key]=point; }
 }
 S.squads.main=S.squads.main||{state:'gather',since:now};
@@ -2911,7 +4085,7 @@ if (!attacking && !defendNetwork && main.state==='gather' && front.id===S.starti
 }
 main.objective=main.state==='attack'?{x:enemyTarget.x,y:enemyTarget.y}:{x:mainGather.x,y:mainGather.y};
 let predictionBudget=C.maxPredictionsPerUpdate;
-const activeNames=threats.map(b=>'defend:'+b.id).concat(['relief','counter','escort','main','reserve'].filter(n=>S.squads[n]));
+const activeNames=threats.map(b=>'defend:'+b.id).concat(['relief','counter','mine-guard','escort','main','reserve'].filter(n=>S.squads[n]));
 for(const name of activeNames) {
   const squad=S.squads[name], members=readyArmy.filter(u=>desired[id(u)]===name);
   squad.members=members.map(id);
@@ -3160,6 +4334,7 @@ function prepareWolfScreen() {
   if(!bows.length) return;
   const covered=wolves.filter(foe=>bows.some(b=>P.edge(b,foe)<=b.range));
   for(const worker of crew) {
+    if(contactMine(worker))continue;
     militia[id(worker)]=true;
     const a=ownSnapshots[id(worker)];
     const victim=covered.slice().sort((l,r)=>dist(a,l)-dist(a,r)||l.id-r.id)[0];
@@ -3196,7 +4371,7 @@ function mineralScreen() {
   const plans=S.mineralScreens || (S.mineralScreens={});
   const cooldown=S.screenRest || (S.screenRest={});
   for(const key of Object.keys(cooldown)) if(cooldown[key]<=now) delete cooldown[key];
-  const available=w=>defence.assisting.has(id(w)) && !S.evacuatingWorkers[id(w)] && id(w)!==S.scoutId &&
+  const available=w=>!committed[id(w)] && defence.assisting.has(id(w)) && !S.evacuatingWorkers[id(w)] && id(w)!==S.scoutId &&
     !/^Build |^Repair$/.test(w.getCurrentOrderName()||'') && (!usedWorkers[id(w)] || defence.assisting.has(id(w)) || militia[id(w)]) &&
     !Object.values(S.repairs).some(r=>r.worker===id(w)) &&
     w.getCurrentHP()>0.55*w.getEffectiveValue('hp');
@@ -3318,7 +4493,7 @@ function mineralScreen() {
       // Bring the adjacent pack on the same click, including nearby miners.
       for(const other of workers) {
         const key=id(other);
-        if(!waitingForCover.has(key) && !plan.staged && !other.getValue('carriedGoldAmount') && !plans[key] && !cooldown[key] && available(other) && dist(p,pos(other))<=3) {
+        if(!contactMine(other) && !waitingForCover.has(key) && !plan.staged && !other.getValue('carriedGoldAmount') && !plans[key] && !cooldown[key] && available(other) && dist(p,pos(other))<=3) {
           plans[key]={...plan,leader:wid,until:plan.until+(other.getValue('carriedGoldAmount')?1:0)};
         }
       }
@@ -3327,6 +4502,7 @@ function mineralScreen() {
   // Dispatch after recruiting so even Workers earlier in ID order leave together.
   for(const w of workers) {
     const wid=id(w),plan=plans[wid];
+    if(plan && contactMine(w)){delete plans[wid];continue;}
     if(!plan) continue;
     const mine=mines.find(m=>id(m)===plan.mine);
     const foe=threats.find(e=>id(e)===plan.foe), ally=byID[plan.ally];
@@ -3344,12 +4520,13 @@ function mineralScreen() {
         // Resume screening at a defended expansion when the Wolf still targets the bow.
         const guarding=foe.getValue('targetUnit')?.id===id(ally) &&
           bases.some(base=>base.id!==S.startingCastleId && dist(base,b)<14);
-        if(guarding) scope.order('AMove',[w],e);
+        if(guarding && screenArchers(w,e).length) order('Attack',[w],{unit:foe},1);
+        else if(guarding) scope.order('AMove',[w],e);
         else if(w.getCurrentOrderName()==='Mine' || plan.stage && w.getCurrentOrderName()==='Move') scope.order('Stop',[w]);
         delete plans[wid];cooldown[wid]=t+1;return true;
       }
       if(inScreenGap(a,e,b)) {
-        scope.order('AMove',[w],a);
+        if(screenArchers(w).length)scope.order('Hold Position',[w]); else scope.order('AMove',[w],a);
         if(plan.staged && !plan.stage) S.stats.stageInserted=(S.stats.stageInserted||0)+1;
         S.screenInsertions=(S.screenInsertions||0)+1;
         delete plans[wid];cooldown[wid]=t+2;return true;
@@ -3381,7 +4558,7 @@ if(!S.fastScheduled) {
     const enemies=scope.getUnits({enemyOf:me}).filter(u=>visibleEnemy(u,Math.round(t*20))).sort(byId);
     const fs=friends.map(u=>P.snapshot(u,t)), es=enemies.map(u=>P.snapshot(u,t));
     for(const u of friends) {
-      if(!['Archer','Catapult'].includes(u.getTypeName())||id(u)===S.scoutId||S.guardTargets[id(u)]) continue;
+      if(forwardMembers.has(id(u))||S.wallSeats[id(u)]||!['Archer','Catapult'].includes(u.getTypeName())||id(u)===S.scoutId||S.guardTargets[id(u)]) continue;
       if(u.getCurrentOrderName()==='Move') continue;
       const q=S.squads[S.assignment[id(u)]];
       if(!q||(q.state==='retreat'&&dist(pos(u),q.support)>7&&!(S.assignment[id(u)]==='escort'&&t<S.naturalHold?.until))) continue;
@@ -3472,10 +4649,10 @@ if(!S.launched && !attacking && visible.some(e=>e.type==='Wolf' && bases.some(b=
     if(!enemies.some(e=>bases.some(b=>dist(pos(e),b)<22)))return;
     const friendly=scope.getUnits({player:me}).sort(byId);
     const bows=friendly.filter(u=>u.getTypeName()==='Archer');
-    const miners=friendly.filter(u=>u.getTypeName()==='Worker');
+    const miners=friendly.filter(u=>u.getTypeName()==='Worker' && !committed[id(u)]);
     const distance=(a,b)=>dist(pos(a),pos(b));
     function attack(u,target){
-      if(u.getCurrentOrderName()!=='Attack' || u.getValue('targetUnit')?.id!==id(target)) scope.order('Attack',[u],{unit:target});
+      if(!blockWorkerPursuit(u,'Attack',{unit:target}) && (u.getCurrentOrderName()!=='Attack' || u.getValue('targetUnit')?.id!==id(target))) scope.order('Attack',[u],{unit:target});
     }
     const enemy=enemyStarts[0];
     const sites=bases.filter(b=>b.mine);
@@ -3488,9 +4665,9 @@ if(!S.launched && !attacking && visible.some(e=>e.type==='Wolf' && bases.some(b=
       .filter(t=>t.miners.length).sort((a,b)=>(b.miners.length+2*b.wolves.length)-(a.miners.length+2*a.wolves.length)||byId(a.e,b.e));
     const battle=fights[0];
     const mission=S.expansionMission;
-    const escort=mission && sites.length<mission.number && bows.slice().sort((a,b)=>dist(pos(a),mission)-dist(pos(b),mission)||byId(a,b))[0];
+    const escort=!independentNatural && mission && sites.length<mission.number && bows.slice().sort((a,b)=>dist(pos(a),mission)-dist(pos(b),mission)||byId(a,b))[0];
     for(const bow of bows){
-      if(id(bow)===S.scoutId || !bases.some(b=>dist(pos(bow),b)<23))continue;
+      if(S.wallSeats[id(bow)] || id(bow)===S.scoutId || !bases.some(b=>dist(pos(bow),b)<23))continue;
       if(S.padSurvey?.bow===id(bow) && !enemies.some(e=>distance(bow,e)<6))continue;
       if(bow===escort && !enemies.some(e=>distance(bow,e)<5.8 || dist(pos(e),mission)<7)){
         const q=reachableFrom(bow,mission.x,mission.y);
@@ -3542,6 +4719,14 @@ if(!S.launched && !attacking && visible.some(e=>e.type==='Wolf' && bases.some(b=
     enemies=enemies.filter(e=>!defence.coveredContacts.has(id(e)));
     if(!enemies.length)return;
     const retainedMiner=w=>!defence.assisting.has(id(w)) && defence.miningLines.some(point=>dist(pos(w),point)<14);
+    // Orders take effect next tick. A newly assigned builder can still show
+    // its old Mine or Attack order during this immediate micro pass.
+    const towerBuilders=new Set();
+    if(S.is2Den){
+      if(S.pending.Watchtower)towerBuilders.add(S.pending.Watchtower.worker);
+      for(const tower of typed('Watchtower'))if(isTwoDenTower(tower) && tower.isUnderConstruction())
+        towerBuilders.add(S.repairs[id(tower)]?.worker);
+    }
     const guards=new Map();
     if(enemies.length>=4){
       for(const bow of bows){
@@ -3549,7 +4734,7 @@ if(!S.launched && !attacking && visible.some(e=>e.type==='Wolf' && bases.some(b=
         const gap=distance(bow,foe);
         if(gap<4 || gap>15)continue;
         const q={x:bow.getX()+2*(foe.getX()-bow.getX())/gap,y:bow.getY()+2*(foe.getY()-bow.getY())/gap};
-        const w=miners.filter(w=>!retainedMiner(w) && !guards.has(id(w)) && w.getCurrentHP()>.7*w.getEffectiveValue('hp') &&
+        const w=miners.filter(w=>!towerBuilders.has(id(w)) && !retainedMiner(w) && !guards.has(id(w)) && w.getCurrentHP()>.7*w.getEffectiveValue('hp') &&
           !Object.values(S.buildingRepairers||{}).includes(id(w)) && id(w)!==S.expansionMission?.builder && id(w)!==S.pending.Castle?.worker &&
           !/^Build |^Repair$/.test(w.getCurrentOrderName()||'') && distance(w,bow)<10)
           .sort((a,b)=>dist(pos(a),q)-dist(pos(b),q)||byId(a,b))[0];
@@ -3557,7 +4742,8 @@ if(!S.launched && !attacking && visible.some(e=>e.type==='Wolf' && bases.some(b=
       }
     }
     for(const w of miners){
-      if(retainedMiner(w))continue;
+      if(towerBuilders.has(id(w)) || retainedMiner(w) || contactMine(w))continue;
+      if(w.getCurrentOrderName()==="Mine" && !enemies.some(e=>distance(w,e)<3 || (e.getValue("targetUnit")?.id===id(w) && distance(w,e)<5)))continue;
       if(Object.values(S.buildingRepairers||{}).includes(id(w)) || id(w)===S.expansionMission?.builder || S.pending.Castle?.worker===id(w) || /^Build |^Repair$/.test(w.getCurrentOrderName()||''))continue;
       const near=enemies.slice().sort((a,b)=>distance(w,a)-distance(w,b)||id(a)-id(b))[0];
       if(guards.has(id(w)) && distance(w,near)>3){
@@ -3611,7 +4797,7 @@ if(visible.some(e=>!e.building && e.range>2 && e.damage>0)){
     }
     for(const bow of scope.getUnits({player:me,type:'Archer'}).sort(byId)){
       const a=P.snapshot(bow,t);
-      if(a.id===S.scoutId || a.ready>2 || a.windup || bow.getCurrentOrderName()==='Attack')continue;
+      if(S.wallSeats[a.id] || a.id===S.scoutId || a.ready>2 || a.windup || bow.getCurrentOrderName()==='Attack')continue;
       const options=enemies.filter(e=>e.s.range>2 && byTarget.has(e.s.targetId) && ownSnapshots[e.s.targetId] && P.edge(a,e.s)<=a.range && P.edge(e.s,ownSnapshots[e.s.targetId])<=e.s.range+1);
       if(!options.length)continue;
       const direct=byTarget.get(a.id)||[];
@@ -3633,15 +4819,252 @@ if(!S.launched && !attacking && S.relief && !S.relief.units.length){
       const a=ownSnapshots[id(bow)];
       const foe=hitters.slice().sort((l,r)=>Number(P.edge(a,r)<=a.range)-Number(P.edge(a,l)<=a.range)||P.edge(a,l)-P.edge(a,r)||l.hp-r.hp)[0];
       const target=enemyWrappers.find(u=>id(u)===foe.id);
-      if(target && P.edge(a,foe)<=a.range+3 && (bow.getCurrentOrderName()!=='Attack' || a.targetId!==foe.id)){
+      if(!S.wallSeats[id(bow)] && target && P.edge(a,foe)<=a.range+3 && (bow.getCurrentOrderName()!=='Attack' || a.targetId!==foe.id)){
         scope.order('Attack',[bow],{unit:target});
         delete S.orders[a.id];
       }
     }
   }
 }
-S.debug={time:now,holdTogether,assetDefence:S.assetDefence,expansion:{miningGoal,healthyMines:healthyMines.size,firstAttackAt:S.firstAttackAt},commander:{...S.commander,combatSupply,missingMiners,forwardComparison:S.forwardAssessment,forwardWaypoint:push?.route[push.index],pushReview:S.pushReview},phase:opening.phaseNames?.[S.phase] || phaseNames[S.phase],blocking:blocking||'building / producing',
+// Enforce the same support boundary at dispatch and while an accepted target moves.
+// The miners at a covered line keep their mining assignment through a Wolf probe.
+function contactMine(w){
+  if(S.launched || !w || committed[id(w)] || w.getTypeName()!=='Worker')return null;
+  const wid=id(w),job=S.contactFighters?.[wid],a=pos(w),action=w.getCurrentOrderName()||'';
+  if(/^Build |^Repair$/.test(action) || wid===S.scoutId || wid===S.expansionMission?.builder ||
+     Object.values(S.pending).some(p=>p.worker===wid) || Object.values(S.repairs).some(p=>p.worker===wid))return null;
+  const mineID=job?.mine || S.jobMines[wid] || (action==='Mine' && w.getValue('targetUnit')?.id);
+  const base=bases.find(b=>b.finished && b.mine && id(b.mine)===mineID);
+  if(!base || Math.min(dist(a,base),dist(a,pos(base.mine)))>13 ||
+     !army.some(b=>b.getTypeName()==='Archer' && dist(pos(b),a)<13))return null;
+  if(visible.some(e=>e.damage>0 && e.type!=='Wolf' && dist(e,a)<12))return null;
+  if(!job && !enemyWrappers.some(e=>e.getTypeName()==='Wolf' && dist(pos(e),a)<16))return null;
+  return base.mine;
+}
+function manageMineContact(){
+  const fighters=S.contactFighters??={},previous=S.wolfMotion??{};
+  const tick=Math.round(scope.getCurrentGameTimeInSec()*20);
+  const wolves=scope.getUnits({enemyOf:me,type:'Wolf'}).filter(e=>visibleEnemy(e,tick));
+  const movement={};
+  for(const e of wolves){
+    const p=pos(e),old=previous[id(e)];
+    movement[id(e)]=old && tick-old.tick<=4?{x:p.x-old.x,y:p.y-old.y}:null;
+    previous[id(e)]={...p,tick};
+  }
+  for(const key of Object.keys(previous))if(previous[key].tick!==tick)delete previous[key];
+  // During reload, let the threatened bow fall back toward its miners.
+  for(const bow of army.filter(u=>u.getTypeName()==='Archer')){
+    const p=pos(bow),foes=wolves.filter(e=>e.getValue('targetUnit')?.id===id(bow) && dist(p,pos(e))<4.5);
+    if(!foes.length || visible.some(e=>e.damage>0 && e.type!=='Wolf' && dist(e,p)<12) ||
+       tick-bow.getValue('tickOfLastWeaponFired')>=bow.getEffectiveValue('weaponCooldown')-2)continue;
+    const line=bases.find(b=>b.finished && b.mine && dist(pos(b.mine),p)<12);
+    if(!line)continue;
+    const closest=q=>Math.min(...wolves.map(e=>dist(q,pos(e))));
+    const current=closest(p);let best=null,score=-Infinity;
+    for(let dx=-3;dx<=3;dx++)for(let dy=-3;dy<=3;dy++){
+      const q={x:Math.round(p.x)+dx,y:Math.round(p.y)+dy},length=dist(q,p);
+      if(length<1 || length>3.5 || closest(q)<current+.6 || !scope.positionIsPathable(q.x,q.y))continue;
+      const walk=scope.getGroundDistance(p.x,p.y,q.x,q.y);
+      if(walk<=0 || walk>length+1)continue;
+      const value=Math.min(5.5,closest(q))-.55*dist(q,pos(line.mine))-.2*walk;
+      if(value>score){score=value;best=q;}
+    }
+    if(best)scope.order('Move',[bow],best);
+  }
+  for(const w of workers){
+    const key=id(w),old=fighters[key],mine=contactMine(w),a=pos(w),action=w.getCurrentOrderName()||'';
+    if(!mine){if(old)delete fighters[key];continue;}
+    if(!old && action!=='Mine')continue;
+    const near=wolves.filter(e=>{
+      const p=pos(e),gap=dist(a,p)-w.getEffectiveValue('radius')-e.getEffectiveValue('radius');
+      const target=byID[e.getValue('targetUnit')?.id],bow=target?.getTypeName()==='Archer'?target:null;
+      const pressed=bow && dist(pos(bow),p)-e.getEffectiveValue('radius')-bow.getEffectiveValue('radius')<=e.getEffectiveValue('range')+.4;
+      if(gap>w.getEffectiveValue('range')+.15 && !(pressed && gap<=1.6))return false;
+      const v=movement[id(e)],anchor=pressed?pos(bow):a;
+      if(v && (p.x-anchor.x)*v.x+(p.y-anchor.y)*v.y>.025*Math.max(1,dist(p,anchor)))return false;
+      return army.some(b=>b.getTypeName()==='Archer' && canCover(b,p,e.getEffectiveValue('radius')));
+    }).sort((l,r)=>dist(pos(l),a)-dist(pos(r),a)||byId(l,r));
+    if(near.length){
+      const foe=near[0];fighters[key]={mine:id(mine)};
+      if(action!=='Attack' || w.getValue('targetUnit')?.id!==id(foe))scope.order('Attack',[w],{unit:foe});
+    }else if(old){
+      scope.order('Mine',[w],{unit:mine});
+      delete fighters[key];delete S.orders[key];
+    }
+  }
+}
+
+
+function screenArchers(w,point) {
+  const site=S.naturalOpening?.wall?.pocket;
+  if(!site || S.launched || now>=360 || (dist(pos(w),site)>24 && (!point || dist(point,site)>20)))return [];
+  return army.filter(b=>S.openingBows?.includes(id(b)) && b.getValue('isAlive') && dist(pos(b),site)<=18);
+}
+function canCover(b,point,radius) {
+  return dist(pos(b),point)<=b.getEffectiveValue('range')+b.getEffectiveValue('radius')+radius;
+}
+function withdrawWorker(w,bows) {
+  const plans=S.workerScreenOrders??={};
+  const plan=plans[id(w)]??={};
+  delete plan.foe;
+  delete S.orders[id(w)];
+  const a=pos(w);
+  const bow=bows.slice().sort((l,r)=>dist(pos(l),a)-dist(pos(r),a)||byId(l,r))[0];
+  const q=bow && reachableFrom(w,bow.getX(),bow.getY());
+  if(q && dist(q,pos(bow))<4 && dist(a,pos(bow))>2 && dist(q,a)>1) {
+    if(!plan.returnTo || dist(q,plan.returnTo)>1 || w.getCurrentOrderName()!=='Move')scope.order('Move',[w],q);
+    plan.returnTo=q;
+  } else {
+    if(w.getCurrentOrderName()!=='Hold Position')scope.order('Hold Position',[w]);
+    delete plan.returnTo;
+  }
+}
+function blockWorkerPursuit(w,name,target) {
+  if(w.getTypeName()!=='Worker' || (name!=='Attack' && name!=='AMove'))return false;
+  if(target?.unit?.getTypeName()==='Wolf' && contactMine(w))return true;
+  const destination=target?.unit?pos(target.unit):target;
+  const bows=screenArchers(w,destination);
+  if(!bows.length)return false;
+  const foe=target?.unit;
+  if(foe && foe.getTypeName()!=='Wolf')return false;
+  const plans=S.workerScreenOrders??={};
+  if(!foe && !plans[id(w)] && !enemyWrappers.some(e=>e.getTypeName()==='Wolf' && dist(pos(e),pos(w))<14))return false;
+  const point=foe?pos(foe):target;
+  if(!point)return false;
+  const covered=(!foe || visibleEnemy(foe,Math.round(scope.getCurrentGameTimeInSec()*20))) &&
+    bows.some(b=>canCover(b,point,foe?foe.getEffectiveValue('radius'):0));
+  if(bows.every(b=>dist(pos(w),pos(b))>b.getEffectiveValue('range')+1) && !plans[id(w)])return true;
+  if(!covered || (plans[id(w)]?.returnTo && bows.every(b=>dist(pos(b),pos(w))>2.5))){
+    withdrawWorker(w,bows);
+    return true;
+  }
+  plans[id(w)]={foe:foe && id(foe),point};
+  return false;
+}
+function checkWorkerScreens() {
+  const plans=S.workerScreenOrders;
+  if(!plans)return;
+  for(const [key,plan] of Object.entries(plans)){
+    const w=byID[key];
+    if(w && contactMine(w)){delete plans[key];continue;}
+    if(!w || !w.getValue('isAlive') || now>=360 || S.launched){delete plans[key];continue;}
+    const action=w.getCurrentOrderName();
+    if(!['Attack','AMove'].includes(action)){
+      if(!plan.returnTo || action!=='Move' || dist(pos(w),plan.returnTo)<1.5)delete plans[key];
+      continue;
+    }
+    const target=w.getValue('targetUnit')?.id ?? plan.foe;
+    const foe=target && enemyWrappers.find(u=>id(u)===target && u.getValue('isAlive') && visibleEnemy(u,Math.round(scope.getCurrentGameTimeInSec()*20)));
+    if(foe && foe.getTypeName()!=='Wolf'){delete plans[key];continue;}
+    const bows=screenArchers(w),point=foe?pos(foe):plan.point;
+    if((target && !foe) || !point || !bows.some(b=>canCover(b,point,foe?foe.getEffectiveValue('radius'):0)))withdrawWorker(w,bows);
+  }
+}
+if(!S.launched && (visible.some(e=>e.type==='Wolf') || Object.keys(S.contactFighters||{}).length)){
+  manageMineContact();
+  for(let ms=100;ms<1000;ms+=100)scope.setTimeout(manageMineContact,ms);
+}
+if(!S.launched && now<360 && (Object.keys(S.workerScreenOrders||{}).length || nearWall.some(e=>e.type==='Wolf'))){
+  for(let ms=50;ms<1000;ms+=50)scope.setTimeout(checkWorkerScreens,ms);
+}
+
+
+if(castleFight){
+  const {worker,bow,target}=castleFight;
+  for(const u of [worker,bow]){
+    if(u.getCurrentOrderName()!=='Attack' || u.getValue('targetUnit')?.id!==id(target))
+      scope.order('Attack',[u],{unit:target});
+  }
+}
+// A hit supplies an impact point and an eight-way bearing. Look for nearby
+// unseen ground in that sector, then use ordinary vision to select a target.
+function respondToIncomingFire() {
+  const state=S.incomingFire ||= {lastHit:-1, investigations:0};
+  state.responders=new Set();
+  const fighters=enemyWrappers.filter(u=>u.getTypeName()!=='Worker');
+  if(state.catapult && now-state.catapult.evidence>7) delete state.catapult;
+  let tracked=state.catapult && fighters.find(e=>id(e)===state.catapult.id);
+  for(const u of army) {
+    const hit=u.getLastAttack?.();
+    if(!hit || hit.time<=state.lastHit || now-hit.time>2) continue;
+    const d=hit.direction, length=Math.hypot(d.x,d.y);
+    if(!length) continue;
+    const aligned=p=>{
+      const dx=p.x-hit.x, dy=p.y-hit.y, range=Math.hypot(dx,dy);
+      return range>0 && range<=13 && (dx*d.x+dy*d.y)/(length*range)>.91;
+    };
+    // A visible siege unit in range on the incoming bearing can be identified
+    // during an ordinary unit fight as well as during an attack on a building.
+    if(!state.catapult) {
+      const shooter=fighters.find(e=>e.getTypeName()==='Catapult' && aligned(pos(e)) &&
+        dist(pos(e),hit)<=e.getEffectiveValue('range')+2);
+      if(shooter) {
+        tracked=shooter;
+        state.point=pos(shooter);
+        state.origin={x:hit.x,y:hit.y};
+        state.catapult={id:id(shooter),lastSeen:state.point,evidence:now};
+      }
+    }
+    const pursuing=state.catapult && aligned(state.catapult.lastSeen);
+    if(pursuing && tracked) {
+      state.catapult.evidence=now;
+      state.lastHit=hit.time;
+      continue;
+    }
+    if(!pursuing && fighters.concat(enemyBuildings,enemyWrappers.filter(e=>e.getTypeName()==='Worker')).some(e=>
+      e.getEffectiveValue('dmg')>0 && aligned(pos(e)) &&
+      dist(pos(e),hit)<=e.getEffectiveValue('range')+2)) continue;
+    const scouts=army.filter(a=>a.getTypeName()==='Archer' && dist(pos(a),hit)<=10);
+    if(!scouts.length) continue;
+    // Break a siege only when the local force is occupied with a structure.
+    const sieging=army.some(a=>dist(pos(a),hit)<12 && a.getCurrentOrderName()==='Attack' &&
+      enemyBuildings.some(b=>id(b)===a.getValue('targetUnit')?.id));
+    if(!sieging && !pursuing) continue;
+    const lead=scouts[0];
+    let point=null, best=Infinity;
+    for(let x=Math.max(1,Math.ceil(hit.x)-11);x<Math.min(scope.getMapWidth(),hit.x+12);x++)
+      for(let y=Math.max(1,Math.ceil(hit.y)-11);y<Math.min(scope.getMapHeight(),hit.y+12);y++) {
+        if(!aligned({x,y}) || scope.canSeeField(x,y) || !scope.positionIsPathable(x,y)) continue;
+        const score=pursuing ? dist({x,y},state.catapult.lastSeen) :
+          Math.hypot(x-hit.x-8*d.x/length,y-hit.y-8*d.y/length);
+        if(score>=best || !scope.isReachable(Math.ceil(lead.getX()),Math.ceil(lead.getY()),x,y)) continue;
+        best=score;point={x,y};
+      }
+    if(point) {
+      if(pursuing) state.catapult.evidence=hit.time;
+      state.lastHit=hit.time;state.origin={x:hit.x,y:hit.y};state.point=point;
+      state.investigations++;state.first ??= now;
+    }
+  }
+  if(!state.point || (!state.catapult && now-state.lastHit>5)) return;
+  const squad=army.filter(u=>dist(pos(u),state.origin)<13);
+  const nearbyThreat=fighters.filter(e=>dist(pos(e),state.point)<8).sort((a,b)=>
+    Number(b.getTypeName()==='Catapult')-Number(a.getTypeName()==='Catapult') || dist(pos(a),state.point)-dist(pos(b),state.point))[0];
+  if(!tracked && nearbyThreat?.getTypeName()==='Catapult') tracked=nearbyThreat;
+  if(tracked) {
+    const lastSeen=pos(tracked);
+    state.catapult={id:id(tracked),lastSeen,evidence:now};
+    state.point=lastSeen;
+  }
+  const threat=state.catapult ? tracked : nearbyThreat;
+  for(const u of squad) {
+    if(threat) {
+      const snapshot=ownSnapshots[id(u)];
+      if(snapshot.friendlyFire && own.some(a=>dist(pos(a),pos(threat))<snapshot.splash+ownSnapshots[id(a)]?.radius)) continue;
+      scope.order('Attack',[u],{unit:threat});
+    } else if(u.getTypeName()==='Archer') scope.order('Move',[u],state.point);
+    else if(u.getCurrentOrderName()==='Attack') scope.order('Stop',[u]);
+    else continue;
+    // Preserve the search order through fog. Once the shooter is visible,
+    // contact micro can maneuver and fire using the newly acquired target.
+    if(!threat)state.responders.add(id(u));
+  }
+}
+respondToIncomingFire();
+
+S.debug={incomingFire:S.incomingFire,time:now,groupedScout:S.groupedScout,holdTogether,assetDefence:S.assetDefence,expansion:{miningGoal,healthyMines:healthyMines.size,firstAttackAt:S.firstAttackAt},commander:{...S.commander,combatSupply,missingMiners,forwardComparison:S.forwardAssessment,forwardWaypoint:push?.route[push.index],pushReview:S.pushReview},phase:opening.phaseNames?.[S.phase] || phaseNames[S.phase],blocking:blocking||'building / producing',
   unitGoldTrade:trade.lastTotals && {...trade.lastTotals,defensiveLead:tradeLead},
+  twoDen:S.is2Den || null,
   rushResponse:C.emergencySecondBarracks?S.firstRushReport:null,
   surplusDefenseTime:S.surplusDefenseTime,
   scouting:{id:S.scoutId||null,position:scout?pos(scout):null,mine:S.surveyMine||null,next:S.nextScout},
@@ -3702,10 +5125,10 @@ function staffNaturalScreen() {
   const waiting=[];
   for(const wid of crew.workers) {
     const w=byID[wid];
-    if(!w) continue;
+    if(!w || committed[wid]) continue;
     if(castleContact && !site.finished && !usedWorkers[wid]) coverFoundation(w,castleContact);
     if(castleScreeners.has(wid)) {militia[wid]=true;continue;}
-    if(usedWorkers[wid] || militia[wid] || /^Build |^Repair$/.test(w.getCurrentOrderName()||'')) {
+    if(usedWorkers[wid] || militia[wid] || contactMine(w) || /^Build |^Repair$/.test(w.getCurrentOrderName()||'')) {
       if(site.finished && site.mine) waiting.push(wid);
       continue;
     }
@@ -3725,6 +5148,43 @@ function staffNaturalScreen() {
   if(site.finished) {
     if(waiting.length) crew.workers=waiting;
     else delete S.naturalCrew;
+  }
+}
+
+function holdArcherScreen(){
+  const distanceToBows=e=>Math.min(...screenBows.map(u=>dist(pos(u),e)));
+  const foe=screenWolves.slice().sort((a,b)=>distanceToBows(a)-distanceToBows(b)||a.id-b.id)[0];
+  if(foe){
+    const bow=screenBows.slice().sort((a,b)=>dist(pos(a),foe)-dist(pos(b),foe)||byId(a,b))[0];
+    const selected=new Set(Object.entries(S.assetDefence)
+      .filter(([foe])=>screenWolves.some(e=>e.id===Number(foe))).flatMap(([,plan])=>plan.fighters));
+    if(workerDefense && screenWolves.some(e=>e.id===workerDefense.target)){
+      for(const wid of Object.keys(militia))selected.add(Number(wid));
+    }
+    let vacancies=selected.size-Object.keys(committed).length;
+    for(const wid of selected){
+      if(vacancies<=0)break;
+      const w=byID[wid];
+      if(committed[wid] || S.arrivedScreen[wid] || !w || w.getCurrentHP()<w.getEffectiveValue('hp') || reachedScreenBow(w,bow) || /^Build |^Repair$/.test(w.getCurrentOrderName()||'') ||
+        Object.values(S.repairs).some(r=>r.worker===wid))continue;
+      committed[wid]=id(bow);
+      vacancies--;
+      delete S.workerScreenOrders?.[wid];
+    }
+  }
+  for(const wid of Object.keys(committed)){
+    const w=byID[wid],p=pos(w),bow=byID[committed[wid]];
+    usedWorkers[wid]=true;
+    militia[wid]=true;
+    if(!foe){
+      if(w.getCurrentOrderName()!=='Hold Position')scope.order('Hold Position',[w]);
+      continue;
+    }
+
+    const back=pos(bow),length=Math.max(.1,dist(back,foe)),step=Math.min(2,length/2)/length;
+    const point=reachableFrom(w,back.x+(foe.x-back.x)*step,back.y+(foe.y-back.y)*step);
+    if(point && dist(p,point)>.7)scope.order('Move',[w],point);
+    else if(w.getCurrentOrderName()!=='Hold Position')scope.order('Hold Position',[w]);
   }
 }
 
@@ -3795,6 +5255,31 @@ function defendWorkerCages() {
 // Reserve defenders before mining. An expanding opening may also need escort cover.
 function defendWorkers(openingCastle) {
   const militia={};
+  // Interrupt construction near our buildings, including the forward wall
+  // beyond the mining line. Prefer the Worker actually building the tower.
+  const tower=enemyBuildings.find(b=>{
+    if(b.getTypeName()!=='Watchtower' || !b.isUnderConstruction())return false;
+    const site=pos(b);
+    if(!buildings.some(ownBuilding=>dist(site,pos(ownBuilding))<16))return false;
+    if(visible.some(e=>!e.building && e.damage>0 && e.type!=='Worker' && dist(e,site)<=e.range+4))return false;
+    // Risk tower fire only when the new foundation is close to a working Castle.
+    return bases.some(base=>base.finished && dist(site,base)<14) ||
+      !enemyBuildings.some(other=>!other.isUnderConstruction() && other.getEffectiveValue('dmg')>0 &&
+        dist(pos(other),site)<=other.getEffectiveValue('range')+4);
+  });
+  if(tower){
+    const site=pos(tower);
+    const miners=workers.filter(w=>!usedWorkers[id(w)] && id(w)!==S.scoutId &&
+      !/^Build |^Repair$/.test(w.getCurrentOrderName()||'') && dist(pos(w),site)<42)
+      .sort((a,b)=>dist(pos(a),site)-dist(pos(b),site)||id(a)-id(b));
+    const builder=enemyWrappers.find(u=>u.getTypeName()==='Worker' && u.getValue('targetUnit')?.id===id(tower));
+    const pull=Math.max(0,Math.min(6,workers.length-2));
+    for(const w of miners.slice(0,pull)){
+      order('Attack',[w],{unit:builder||tower},2);
+      militia[id(w)]=true;
+    }
+    if(Object.keys(militia).length) return {militia,workerDefense:null};
+  }
   if(defence.handled.size && visible.every(e=>e.building || e.flying || !e.damage || defence.handled.has(e.id))) return {militia,workerDefense:null};
   // A forward builder is observable before its Barracks produces a combat unit.
   const proxySite=enemyBuildings.find(b=>['Barracks','Wolves Den','Watchtower'].includes(b.getTypeName()) &&
@@ -3871,3 +5356,346 @@ function defendWorkers(openingCastle) {
   }
   return {militia,workerDefense};
 }
+
+// Carry the attack through contact while leaving workers, base guards and wall seats to their owners.
+function runFieldMicro(claimed){
+  const squad=mainMembers.filter(u=>!committed[id(u)] && !S.wallSeats[id(u)] && !assetGuards.has(id(u)) && !S.incomingFire?.responders?.has(id(u)));
+  // When the commander reallocates a fighting Archer, cover the withdrawal of its
+  // squad while the same enemies are still within reach of the new assignment.
+  const previous=S.fieldMicro?.rangedContact;
+  if(previous){
+    const known=new Set(previous.enemies);
+    const engaged=visible.filter(e=>known.has(e.id) && e.damage>0 && !e.building);
+    for(const u of army){
+      const key=id(u),role=desired[key];
+      if(!previous.bows.has(key) || committed[key] || S.wallSeats[key] || assetGuards.has(key) || S.incomingFire?.responders?.has(key))continue;
+      if(role!=='reserve' && !role?.startsWith('defend:'))continue;
+      const base=role==='reserve'?null:bases.find(b=>'defend:'+b.id===role);
+      if(base && base.threats.some(e=>!e.lastPositionCleared && !known.has(e.id)))continue;
+      if(engaged.some(e=>dist(e,pos(u))<=u.getEffectiveValue('range')+5))squad.push(u);
+    }
+  }
+  if(!S.fieldMicro && (!S.launched || squad.length<12))return;
+  if(!squad.length){delete S.fieldMicro;return;}
+  const contact=visible.some(e=>e.damage>0 && !e.building && squad.some(u=>dist(pos(u),e)<18));
+  if(!contact && !S.fieldMicro)return;
+  const state=S.fieldMicro || (S.fieldMicro={seen:now,history:[],impacts:[],observations:{}});
+  if(contact)state.seen=now;
+  if(now-state.seen>12){delete S.fieldMicro;return;}
+  if(claimed)for(const u of squad)claimed.add(id(u));
+  controlFieldUnits(squad,state);
+  return true;
+}
+function controlFieldUnits(squad,state,contactIDs){
+  const mode=contactIDs?'skirmish':'field';
+  function act(recordContact=false){
+    const tick=Math.round(scope.getCurrentGameTimeInSec()*20);
+    const units=squad.filter(u=>u.getValue('isAlive'));
+    const enemies=scope.getUnits({enemyOf:me}).filter(u=>(!contactIDs || contactIDs.has(id(u))) &&
+      visibleEnemy(u,tick) && units.some(f=>dist(pos(f),pos(u))<22));
+    if(contactIDs && !enemies.length)return;
+    const live=enemies.map(u=>({u,key:id(u),...pos(u),hp:u.getCurrentHP(),min:u.getEffectiveValue('minRange'),range:u.getEffectiveValue('range'),radius:u.getEffectiveValue('radius')}));
+    const siege=enemies.filter(u=>u.getEffectiveValue('minRange')>1);
+    const rocks=estimateCatapultImpacts(siege,units,tick,state);
+    const threatsAiming=new Map();
+    for(const enemy of live){
+      const victim=enemy.u.getValue('targetUnit')?.id;
+      if(victim==null)continue;
+      if(!threatsAiming.has(victim))threatsAiming.set(victim,[]);
+      threatsAiming.get(victim).push(enemy);
+    }
+    const shortestReach=live.reduce((reach,e)=>Math.min(reach,e.range),Infinity);
+    if(recordContact){
+      state.rangedContact=live.length && !siege.length && shortestReach>=5 ?
+        {enemies:live.map(e=>e.key),bows:new Set(units.filter(u=>u.getTypeName()==='Archer').map(id))}:null;
+    }
+    const claims={};
+    const marks=memory.filter(e=>e.minRange>1 && now-e.seen<5 && !e.lastPositionCleared && units.some(f=>dist(pos(f),e)<22));
+    const goal=live.length ? scope.getCenterOfUnits(enemies) : marks[0] || enemyTarget;
+    // Assign the firing arc in lateral order so opposite wings do not cross.
+    let firingArc;
+    if(live.length && !siege.length && !rocks.length && units.some(u=>
+        u.getTypeName()==='Archer' && shortestReach>=u.getEffectiveValue('range'))){
+      const length=Math.max(0.1,dist(goal,home));
+      const dx=(goal.x-home.x)/length,dy=(goal.y-home.y)/length;
+      const lateral=u=>dx*u.getY()-dy*u.getX();
+      const ranks=units.slice().sort((l,r)=>lateral(l)-lateral(r)||id(l)-id(r));
+      firingArc=new Map(ranks.map((u,i)=>{
+        const angle=((i+0.5)/ranks.length-0.5)*4.8;
+        const back=8*Math.cos(angle),side=8*Math.sin(angle);
+        return [id(u),{x:goal.x-dx*back-dy*side,y:goal.y-dy*back+dx*side}];
+      }));
+    }
+    for(const u of units){
+      const a=pos(u), key=id(u), gun=u.getTypeName()==='Catapult';
+      const range=u.getEffectiveValue('range'), radius=u.getEffectiveValue('radius'), speed=u.getEffectiveValue('movementSpeed');
+      let best=Infinity,target=null,nearest=null,near=Infinity;
+      for(const e of live){
+        const gap=dist(a,e)-radius-e.radius;
+        if(e.min<1 && gap-e.range<near){near=gap-e.range;nearest=e;}
+        if(gun && gap<4.6)continue;
+        const assigned=claims[e.key]||0;
+        const score=Math.max(0,gap-range)*5+Math.max(0,e.hp-assigned)*0.018+(assigned>=e.hp?20:0)+gap*0.15-Math.min(5,e.range)*0.4;
+        if(score<best){best=score;target=e;}
+      }
+      if(gun){
+        // A gun under pressure uses its reload to reopen space inside its minimum range.
+        if(nearest && near<2 && tick-u.getValue('tickOfLastWeaponFired')<u.getEffectiveValue('weaponCooldown')-8){
+          const gap=Math.max(0.1,dist(a,nearest));
+          const step={x:a.x+(a.x-nearest.x)*4/gap,y:a.y+(a.y-nearest.y)*4/gap};
+          if(scope.positionIsPathable(Math.ceil(step.x),Math.ceil(step.y))){
+            issueMicroOrder(mode,'Move',[u],step);continue;
+          }
+        }
+        const mark=target || marks[0];
+        if(mark){
+          if(mark.u && mark.min<1)issueMicroOrder(mode,'Attack',[u],{unit:mark.u});
+          else issueMicroOrder(mode,'Attack Ground',[u],{x:mark.x,y:mark.y});
+          claims[mark.key]=(claims[mark.key]||0)+50;
+        }else issueMicroOrder(mode,'AMove',[u],goal);
+        continue;
+      }
+      const ready=tick-u.getValue('tickOfLastWeaponFired')>=u.getEffectiveValue('weaponCooldown')-2;
+      const inRange=target && dist(a,target)<range+radius+target.radius+0.25;
+      const local=rocks.filter(r=>dist(a,r)<speed*r.ticksToImpact+r.radius+radius+1);
+      const danger=local.some(r=>dist(a,r)<r.radius+radius+0.8);
+      // In a ranged exchange only the Archers drawing fire need to give ground.
+      // Leave time to settle back onto a target before the bow finishes reloading.
+      const rangedLine=target && shortestReach>=range && !siege.length && !rocks.length;
+      if(rangedLine && tick-u.getValue('tickOfLastWeaponFired')<u.getEffectiveValue('weaponCooldown')-7 &&
+          threatsAiming.get(key)?.some(e=>dist(a,e)<e.range+radius+e.radius+2)){
+        const gap=Math.max(0.1,dist(a,nearest));
+        const step={x:a.x+(a.x-nearest.x)*4/gap,y:a.y+(a.y-nearest.y)*4/gap};
+        if(scope.positionIsPathable(Math.ceil(step.x),Math.ceil(step.y))){
+          issueMicroOrder(mode,'Move',[u],step);continue;
+        }
+      }
+      if(rangedLine && (!inRange || !ready) && !danger){
+        const dest=firingArc.get(key);
+        if(dist(a,dest)>1 && scope.positionIsPathable(Math.ceil(dest.x),Math.ceil(dest.y))){
+          issueMicroOrder(mode,'Move',[u],dest);continue;
+        }
+      }
+      if(target && (rangedLine || (inRange && ready && !danger))){
+        claims[target.key]=(claims[target.key]||0)+u.getEffectiveValue('dmg');
+        if(u.getCurrentOrderName()!=='Attack' || u.getValue('targetUnit')?.id!==target.key)issueMicroOrder(mode,'Attack',[u],{unit:target.u});
+        continue;
+      }
+      let vx=(target||goal).x-a.x,vy=(target||goal).y-a.y;
+      if(nearest && near<4 && !ready){
+        vx=a.x-nearest.x;vy=a.y-nearest.y;
+      }else if(siege.length && target && inRange){
+        const x=a.x-goal.x,y=a.y-goal.y;
+        vx=-y-0.2*x;vy=x-0.2*y;
+      }
+      const heading=Math.atan2(vy,vx);
+      let choice=null,score=-Infinity;
+      for(const diff of [0,0.55,-0.55,1.1,-1.1,1.8,-1.8,3.14]){
+        const dx=Math.cos(heading+diff),dy=Math.sin(heading+diff),q={x:a.x+dx*3.5,y:a.y+dy*3.5};
+        if(!scope.positionIsPathable(Math.ceil(q.x),Math.ceil(q.y)))continue;
+        let safety=2;
+        for(const r of local){
+          const step=Math.min(3.5,speed*Math.max(0,r.ticksToImpact-2));
+          safety=Math.min(safety,Math.hypot(a.x+dx*step-r.x,a.y+dy*step-r.y)-radius-r.radius);
+        }
+        const value=safety*8-Math.abs(diff);
+        if(value>score){score=value;choice=q;}
+      }
+      if(choice)issueMicroOrder(mode,'Move',[u],choice);
+    }
+  }
+  act(true);
+  for(let ms=100;ms<1000;ms+=100)scope.setTimeout(act,ms);
+  return true;
+}
+
+// Extend the launched army's playbook to other Archers and Catapults already in contact.
+function runEngagementMicro(){
+  const claimed=new Set();
+  const mainActive=runFieldMicro(claimed);
+  const foes=visible.filter(e=>!e.building && e.damage>0);
+  const groups=[];
+  for(const u of army){
+    const key=id(u);
+    if(claimed.has(key) || committed[key] || S.wallSeats[key] || S.incomingFire?.responders?.has(key))continue;
+    const a=ownSnapshots[key];
+    const contacts=foes.filter(e=>{
+      if(e.type==='Worker' && !ownSnapshots[e.targetId] && a.targetId!==e.id)return false;
+      return P.edge(a,e)<=Math.max(a.range,e.range)+3;
+    });
+    if(!contacts.length)continue;
+    const enemies=new Set(contacts.map(e=>e.id)),units=[u];
+    // Join units facing common targets, keeping separate fights on separate fronts.
+    for(let i=groups.length-1;i>=0;i--){
+      const group=groups[i];
+      if(!contacts.some(e=>group.enemies.has(e.id)))continue;
+      units.push(...group.units);
+      for(const foe of group.enemies)enemies.add(foe);
+      groups.splice(i,1);
+    }
+    groups.push({units,enemies});
+  }
+  const previous=S.engagementGroups || [];
+  S.engagementGroups=groups.map(group=>{
+    group.units.sort(byId);
+    const index=previous.findIndex(g=>group.units.some(u=>g.ids.has(id(u))));
+    const state=index<0?{history:[],impacts:[],observations:{}}:previous.splice(index,1)[0].state;
+    controlFieldUnits(group.units,state,group.enemies);
+    return {ids:new Set(group.units.map(id)),state};
+  });
+  return mainActive || groups.length>0;
+}
+
+if(runEngagementMicro()) return;
+// Every member follows the main attack. Once a rock is in flight, evaluate the
+// intended path against its landing time and adjust only units in the splash.
+function issueMicroOrder(mode,name,units,target){
+  scope.order(name,units,target);
+  const time=scope.getCurrentGameTimeInSec();
+  const metrics=S.stats.microOrders ||= {};
+  const tally=metrics[mode] ||= {first:time,last:time,seconds:0,commands:{},firstContacts:[...new Set(visible.map(e=>e.type))]};
+  if(!tally.seconds || Math.floor(time)!==Math.floor(tally.last))tally.seconds++;
+  tally.last=time;
+  tally.commands[name]=(tally.commands[name]||0)+1;
+}
+function advanceThroughSiege() {
+  if (!S.launched) {
+    delete S.shotApproach;
+    return;
+  }
+  const squad = army.filter(u => desired[id(u)] === 'main' && !committed[id(u)] &&
+    !S.wallSeats[id(u)] && !assetGuards.has(id(u)) && !S.incomingFire?.responders?.has(id(u)));
+  if (!squad.length) return;
+  const center = scope.getCenterOfUnits(squad);
+  const nearby = visible.filter(e=>dist(e,center)<28);
+  if (nearby.some(e=>e.type!=='Catapult' && (e.damage>0 || dist(center,e)<15))) return;
+  if (!S.shotApproach && !nearby.some(e=>e.type==='Catapult')) return;
+  const state = S.shotApproach || (S.shotApproach = {contact:now,moves:{},impacts:[],observations:{},history:[]});
+  if (nearby.some(e=>e.type==='Catapult')) state.contact=now;
+  if (now-state.contact>6) return;
+
+  const battery=squad.filter(u=>u.getTypeName()==='Catapult').length>=4;
+  const claims={};
+  const marks=memory.filter(e=>e.type==='Catapult' && now-e.seen<=5 && !e.lastPositionCleared && dist(e,center)<28);
+  const fireAt={};
+  if (battery) for (const gun of squad.filter(u=>u.getTypeName()==='Catapult')) {
+    const a=ownSnapshots[id(gun)];
+    const targets=marks.filter(e=>P.edge(a,e)>a.minRange);
+    targets.sort((l,r)=>Number(P.edge(a,l)>a.range-.5)-Number(P.edge(a,r)>a.range-.5) ||
+      (claims[l.id]||0)-(claims[r.id]||0) || l.hp-r.hp || dist(l,a)-dist(r,a) || l.id-r.id);
+    if(targets.length) {
+      const e=targets[0]; fireAt[a.id]=e; claims[e.id]=(claims[e.id]||0)+1;
+    }
+  }
+
+  function react() {
+    const tick=Math.round(scope.getCurrentGameTimeInSec()*20);
+    const units=squad.filter(u=>u.getValue('isAlive'));
+    if (!units.length) return;
+    const origin=scope.getCenterOfUnits(units);
+    const foes=scope.getUnits({enemyOf:me}).filter(w=>visibleEnemy(w,tick)&&dist(pos(w),origin)<28);
+    if (foes.some(w=>w.getTypeName()!=='Catapult')) return;
+    const rocks=estimateCatapultImpacts(foes,units,tick,state);
+    for (const u of units) {
+      const a=pos(u), speed=u.getEffectiveValue('movementSpeed'), radius=u.getEffectiveValue('radius');
+      const near=foes.map(w=>({w,...pos(w)})).sort((l,r)=>dist(a,l)-dist(a,r)||id(l.w)-id(r.w));
+      let dest=enemyTarget, target=null, shell=null;
+      if (battery && u.getTypeName()==='Catapult' && fireAt[id(u)]) {
+        shell=fireAt[id(u)];
+        dest=shell;
+      }
+      if (near.length && !shell) {
+        if (battery && u.getTypeName()==='Archer') {
+          const e=near[0], range=Math.max(1,e.w.getEffectiveValue('range')-0.5);
+          const length=Math.max(0.01,dist(a,e));
+          // Maintain a firing line. Each Archer approaches its own nearest contact.
+          dest={x:e.x+(a.x-e.x)*range/length,y:e.y+(a.y-e.y)*range/length};
+          if(length<u.getEffectiveValue('range')+1)target=e.w;
+        } else if (u.getTypeName()==='Catapult') {
+          target=near[0].w;
+          dest=near[0];
+        } else {
+          const cluster=near.filter(e=>dist(e,near[0])<6);
+          dest={x:cluster.reduce((v,e)=>v+e.x,0)/cluster.length,y:cluster.reduce((v,e)=>v+e.y,0)/cluster.length};
+          if (dist(a,dest)<2.8) target=near[0].w;
+        }
+      }
+      const local=rocks.filter(s=>dist(s,a)<=s.ticksToImpact*speed+s.radius+radius+0.7);
+      if (local.length) {
+        const clearance=(vx,vy,length)=>{
+          let margin=Infinity;
+          for (const shot of local) {
+            const travel=Math.min(length, Math.max(0,shot.ticksToImpact-2)*speed);
+            margin=Math.min(margin,Math.hypot(a.x+vx*travel-shot.x,a.y+vy*travel-shot.y)-shot.radius-radius);
+          }
+          return margin;
+        };
+        const length=dist(a,dest), divisor=Math.max(0.001,length);
+        if (clearance((dest.x-a.x)/divisor,(dest.y-a.y)/divisor,target||shell?0:length)<0.65) {
+          let escape=null,best=-Infinity;
+          for (let n=0;n<16;n++) {
+            const vx=Math.cos(n*Math.PI/8),vy=Math.sin(n*Math.PI/8);
+            const q={x:a.x+vx*2.5,y:a.y+vy*2.5};
+            if (!scope.positionIsPathable(Math.ceil(q.x),Math.ceil(q.y))) continue;
+            const score=Math.min(0.9,clearance(vx,vy,2.5))*8-dist(q,dest);
+            if (score>best) {best=score;escape=q;}
+          }
+          if (escape) {dest=escape;target=null;shell=null;}
+        }
+      }
+      const key=id(u);
+      if (shell) {
+        if(tick%20<5 || u.getCurrentOrderName()!=='Attack Ground')issueMicroOrder("siege",'Attack Ground',[u],{x:shell.x,y:shell.y});
+        state.moves[key]=null;
+        continue;
+      }
+      if (target && u.getCurrentOrderName()==='Attack' && u.getValue('targetUnit')?.id===id(target)) continue;
+      if (!target && u.getCurrentOrderName()==='Move' && state.moves[key] &&
+          dist(state.moves[key],dest)<0.35 && tick%20>4) continue;
+      issueMicroOrder("siege",target?'Attack':'Move',[u],target?{unit:target}:dest);
+      state.moves[key]=target?null:dest;
+    }
+  }
+  react();
+  for (let ms=100;ms<1000;ms+=100) scope.setTimeout(react,ms);
+}
+// The public unit wrapper exposes weapon-fire ticks and the current order.
+// Latch a visible gun's aim once per launch. Later orders cannot redirect it.
+function estimateCatapultImpacts(guns,units,tick,state) {
+  state.impacts=state.impacts.filter(s=>s.arrival>tick);
+  const friends=new Map(units.map(u=>[id(u),u]));
+  state.history=state.history.filter(sample=>tick-sample.tick<=30);
+  state.history.push({tick,positions:new Map(units.map(u=>[id(u),pos(u)]))});
+  const observations={};
+  for (const gun of guns) {
+    const key=id(gun), fired=gun.getValue('tickOfLastWeaponFired');
+    let aim=null;
+    if (gun.getCurrentOrderName()==='Attack Ground') {
+      const point=gun.getValue('target');
+      if (point?.isField) aim={x:point.px,y:point.py};
+    } else {
+      const victim=friends.get(gun.getValue('targetUnit')?.id);
+      if (victim) aim=pos(victim);
+    }
+    const previous=state.observations[key];
+    observations[key]={tick,fired,aim};
+    if (fired<tick-30 || fired>tick || previous?.fired===fired) continue;
+    let landing=previous && previous.tick===fired ? previous.aim : aim;
+    if (landing && gun.getCurrentOrderName()!=='Attack Ground') {
+      const sample=state.history.findLast(s=>s.tick<=fired);
+      landing=sample?.positions.get(gun.getValue('targetUnit')?.id) || landing;
+    }
+    const speed=gun.getEffectiveValue('projectileSpeed');
+    if (landing && speed>0 && scope.canSeeField(landing.x,landing.y)) {
+      if (fired+20*dist(pos(gun),landing)/speed<=tick) continue;
+      state.impacts.push({...landing,radius:gun.getEffectiveValue('aoeRadius'),
+        arrival:fired+20*dist(pos(gun),landing)/speed});
+    }
+  }
+  state.observations=observations;
+  return state.impacts.map(s=>({...s,ticksToImpact:s.arrival-tick}));
+}
+advanceThroughSiege();
+
+
+

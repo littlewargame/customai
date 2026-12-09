@@ -122,7 +122,7 @@ var DataHub = (function () {
         this.my_upgraded_watchtowers = scope.getBuildings({ player: this.teams.my.id, type: 'Watchtower (detection)' }).map(function (v) { return v.unit; });
         this.my_forges = scope.getBuildings({ player: this.teams.my.id, type: 'Forge' }).map(function (v) { return v.unit; });
         this.my_armories = scope.getBuildings({ player: this.teams.my.id, type: 'Armory' }).map(function (v) { return v.unit; });
-        this.my_snake_charmers = scope.getBuildings({ player: this.teams.my.id, type: 'Snake Charmer' }).map(function (v) { return v.unit; });
+        this.my_snake_charmers = scope.getBuildings({ player: this.teams.my.id, type: 'Beast Tamer' }).map(function (v) { return v.unit; });
         this.my_workers = scope.getUnits({ player: this.teams.my.id, type: 'Worker' }).map(function (v) { return v.unit; });
         this.my_wolves = scope.getUnits({ player: this.teams.my.id, type: 'Wolf' }).map(function (v) { return v.unit; });
         this.my_snakes = scope.getUnits({ player: this.teams.my.id, type: 'Snake' }).map(function (v) { return v.unit; });
@@ -2860,7 +2860,7 @@ function ManageStates(_a) {
     data_hub.tower_builders = data_hub.builders.filter(function (b) { return b.ranger_bot.order == 'Build Watchtower'; });
     data_hub.armory_builders = data_hub.builders.filter(function (b) { return b.ranger_bot.order == 'Build Armory'; });
     data_hub.forge_builders = data_hub.builders.filter(function (b) { return b.ranger_bot.order == 'Build Forge'; });
-    data_hub.snake_charmer_builders = data_hub.builders.filter(function (b) { return b.ranger_bot.order == 'Build Snake Charmer'; });
+    data_hub.snake_charmer_builders = data_hub.builders.filter(function (b) { return b.ranger_bot.order == 'Build Beast Tamer'; });
     data_hub.traveling_house_builders = data_hub.house_builders.filter(function (b) { return !b.ranger_bot.target_building; });
     data_hub.traveling_wolf_den_builders = data_hub.wolf_den_builders.filter(function (b) { return !b.ranger_bot.target_building; });
     data_hub.traveling_barracks_builders = data_hub.barracks_builders.filter(function (b) { return !b.ranger_bot.target_building; });
@@ -3783,7 +3783,7 @@ function _SurveySupply(my_building, data_hub) {
     var unit_supply = (function () {
         if (my_building.type.name == 'House' || my_building.type.name == 'Forge' ||
             my_building.type.name == 'Armory' || my_building.type.name == 'Watchtower' ||
-            my_building.type.name == 'Snake Charmer' || my_building.type.name == 'Watchtower (detection)') {
+            my_building.type.name == 'Beast Tamer' || my_building.type.name == 'Watchtower (detection)') {
             return 0;
         }
         else if (my_building.queue && my_building.queue[0]) {
@@ -3823,7 +3823,7 @@ function _SurveySupply(my_building, data_hub) {
     var seconds_left = (function () {
         if (my_building.type.name == 'House' || my_building.type.name == 'Forge' ||
             my_building.type.name == 'Armory' || my_building.type.name == 'Watchtower' ||
-            my_building.type.name == 'Snake Charmer' || my_building.type.name == 'Watchtower (detection)') {
+            my_building.type.name == 'Beast Tamer' || my_building.type.name == 'Watchtower (detection)') {
             return 0;
         }
         else if (my_building.queue && my_building.queue[0]) {
@@ -3875,7 +3875,7 @@ function _SurveySpending(my_building, data_hub) {
     var unit_cost = (function () {
         if (my_building.type.name == 'House' || my_building.type.name == 'Forge' ||
             my_building.type.name == 'Armory' || my_building.type.name == 'Watchtower' ||
-            my_building.type.name == 'Snake Charmer' || my_building.type.name == 'Watchtower (detection)') {
+            my_building.type.name == 'Beast Tamer' || my_building.type.name == 'Watchtower (detection)') {
             return 0;
         }
         else if (my_building.queue && my_building.queue[0]) {
@@ -3913,7 +3913,7 @@ function _SurveySpending(my_building, data_hub) {
     var build_time = (function () {
         if (my_building.type.name == 'House' || my_building.type.name == 'Forge' ||
             my_building.type.name == 'Armory' || my_building.type.name == 'Watchtower' ||
-            my_building.type.name == 'Snake Charmer' || my_building.type.name == 'Watchtower (detection)') {
+            my_building.type.name == 'Beast Tamer' || my_building.type.name == 'Watchtower (detection)') {
             return 0;
         }
         else if (my_building.queue && my_building.queue[0]) {
@@ -4197,7 +4197,7 @@ function BuildSnakeCharmer(_a) {
     }
     var new_snake_charmer_builder = (0, construct_building_1.ConstructBuilding)({
         building_type: 'snakecharmer',
-        build_order: 'Build Snake Charmer',
+        build_order: 'Build Beast Tamer',
         data_hub: data_hub,
     });
     if (new_snake_charmer_builder) {

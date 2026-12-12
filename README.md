@@ -36,4 +36,10 @@ An AI is a plain JavaScript file whose body runs about once a second with a `sco
 
 To publish it, add the file and a line in `manifest.json` (`name`, `src`, `creator`) and open a pull request. Add `"ranked": false` to keep it out of ranked, where it would otherwise be offered as a CPU opponent.
 
+### The same choices on every computer
+
+Every player's computer runs the AI, and a ranked win against one is checked by the server running the game again, so the AI must choose exactly the same on every computer. Use `scope.getRandomNumber`, never `Math.random` or the clock.
+
+Browsers also give `Math.sin`, `cos`, `tan`, `atan2`, `exp`, `log` and `pow` slightly different last digits. Don't compare two results of these that could be nearly equal, such as two distances worked out with them, without rounding them first: `Math.round(d * 1e4) / 1e4`. Plain `+ - * /` and `Math.sqrt` are the same everywhere, so `Math.sqrt(dx * dx + dy * dy)` is a safe distance. The game rounds every move target to 5 decimal places, so a target worked out with trig is already fine.
+
 If you use Claude Code, the skills in `.claude/skills/` cover [writing an AI](.claude/skills/writing-custom-ais/SKILL.md) and [building a map](.claude/skills/building-maps/SKILL.md).

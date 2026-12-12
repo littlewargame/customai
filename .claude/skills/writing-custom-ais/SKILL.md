@@ -38,6 +38,7 @@ In a multiplayer game, every player's computer runs the AI and must reach the sa
 - Never read the clock (`Date`, `performance`). Use `scope.getCurrentGameTimeInSec()`.
 - Don't depend on anything outside `scope`: no globals, no `setTimeout` other than `scope.setTimeout`.
 - Loop over arrays in their order, not over object keys in an order you assume.
+- Don't let `Math.sin`, `cos`, `tan`, `atan2`, `exp`, `log`, `pow` or `Math.hypot` with three or more numbers decide a near-tie. Browsers differ in their last digit, so round the result first, e.g. `Math.round(d * 1e4) / 1e4`. `+ - * /` and `Math.sqrt` are the same everywhere, so `Math.sqrt(dx * dx + dy * dy)` is a safe distance. The game rounds move targets to 5 decimal places itself.
 
 ## AIs that maps pin to a slot
 

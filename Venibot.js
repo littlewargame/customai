@@ -2231,10 +2231,10 @@ function runRaiderMicro(group) {
       let escape, bestClearance = -Infinity;
       const nearby = threats.filter(e => dist(p,pos(e)) < 7);
       for (const offset of [0,0.65,-0.65,1.25,-1.25]) {
-        const dest = {x:p.x+3.3*Math.cos(angle+offset),y:p.y+3.3*Math.sin(angle+offset)};
+        const dest = {x:p.x+3.3*directionCos(angle+offset),y:p.y+3.3*directionSin(angle+offset)};
         if (!scope.positionIsPathable(Math.ceil(dest.x),Math.ceil(dest.y)) ||
             !scope.isReachable(Math.ceil(p.x),Math.ceil(p.y),Math.ceil(dest.x),Math.ceil(dest.y))) continue;
-        const clearance = Math.min(...nearby.map(e=>dist(dest,pos(e))-e.getEffectiveValue('range')));
+        const clearance = movementScore(Math.min(...nearby.map(e=>dist(dest,pos(e))-e.getEffectiveValue('range'))));
         if (clearance > bestClearance+0.3) { bestClearance=clearance; escape=dest; }
       }
       if (escape) {
@@ -2389,6 +2389,14 @@ function sevenRaiderReports() {
     army:[raiders.length+' Raiders. '+(S.raiderTransition?archerCount+' Archers. ':'')+Object.entries(orders).map(([action,n])=>n+' '+action).join(', ')],
     spending:sevenSpendingReport(workers.length<10?['Worker','Barracks',unit]:['Barracks',unit,'Worker'])};
 }
+
+// Engines can disagree in the last digits of atan2 and trig. Quantize the
+// resulting direction before tile selection, path checks or order generation.
+// Keep more precision here than in scores so long offsets stay accurate.
+function directionCos(angle) { return Math.round(Math.cos(angle)*1e9)/1e9; }
+function directionSin(angle) { return Math.round(Math.sin(angle)*1e9)/1e9; }
+// Compare movement scores at the same precision on every engine.
+function movementScore(value) { return Math.round(value*1e4)/1e4; }
 
 if (!scope.seven) {
   scope.seven = {
@@ -3372,7 +3380,7 @@ function placement(type,base) {
       const n=type==='Castle'?32:20,index=k%n;
       const offset=secondCastle?Math.ceil(index/2)*(index%2?1:-1):index;
       const angle=towardHome+offset*Math.PI*2/n;
-      const p={x:Math.round(a.x+Math.cos(angle)*ring-size/2),y:Math.round(a.y+Math.sin(angle)*ring-size/2)};
+      const p={x:Math.round(a.x+directionCos(angle)*ring-size/2),y:Math.round(a.y+directionSin(angle)*ring-size/2)};
       // Expansion Castles and the initial three wall foundations have their own sites.
       if(type!=='Castle' && openingPlan?.wall?.pocket){
         const last=size-1;
@@ -3636,7 +3644,7 @@ if(wolfOpening && wall && !S.launched){
     const allies=guards.concat(screenBows.filter(b=>b!==bow && dist(pos(b),wall.pocket)<10));
     let best=null,score=-Infinity;
     for(let i=0;i<12;i++){
-      const angle=i*Math.PI/6,q={x:Math.round(a.x+4*Math.cos(angle)),y:Math.round(a.y+4*Math.sin(angle))};
+      const angle=i*Math.PI/6,q={x:Math.round(a.x+4*directionCos(angle)),y:Math.round(a.y+4*directionSin(angle))};
       if(!scope.positionIsPathable(q.x,q.y))continue;
       const walk=scope.getGroundDistance(Math.ceil(a.x),Math.ceil(a.y),q.x,q.y);
       if(walk<=0 || walk>5.5)continue;
@@ -4369,7 +4377,7 @@ if(scout) {
       if(blocking==='saving '+cost('Castle')+' gold for Castle') S.surveyChange=now;
       if(now-S.surveyChange>10) { S.surveyAngle++; S.surveyChange=now; }
       const angle=Math.atan2(home.y-target.y,home.x-target.x)+S.surveyAngle*Math.PI/4;
-      target={x:target.x+7*Math.cos(angle),y:target.y+7*Math.sin(angle)};
+      target={x:target.x+7*directionCos(angle),y:target.y+7*directionSin(angle)};
       // Keep surveying the same footprint as movement changes which corners are visible.
       if(S.footprintSurvey?.mine!==mineKey || maintainingSite) S.footprintSurvey=null;
       if(!maintainingSite && !S.footprintSurvey && castleSurvey?.mine===mineKey)
@@ -4446,7 +4454,7 @@ function perimeterProbe() {
     if(nearby.length<10 || visible.some(e=>e.damage>0 && dist(e,site)<23)) continue;
     const bearing=Math.atan2(enemy.y-site.y,enemy.x-site.x);
     for(const offset of [0,0.5,-0.5,1,-1]) {
-      const point={x:Math.round(site.x+16*Math.cos(bearing+offset)),y:Math.round(site.y+16*Math.sin(bearing+offset))};
+      const point={x:Math.round(site.x+16*directionCos(bearing+offset)),y:Math.round(site.y+16*directionSin(bearing+offset))};
       if(point.x<1 || point.y<1 || point.x>=scope.getMapWidth()-1 || point.y>=scope.getMapHeight()-1 || !scope.positionIsPathable(point.x,point.y)) continue;
       const scout=nearby.filter(u=>u.getCurrentHP()>=u.getEffectiveValue('hp')).sort((a,b)=>dist(pos(a),point)-dist(pos(b),point)||byId(a,b))[0];
       if(!scout || !onWalkableField(scout)) continue;
@@ -4582,7 +4590,7 @@ if(independentNatural && missionBuilder && bases.length<expansionMission.number 
     else if(dist(pos(missionBuilder),expansionMission)<5 || expansionMission.surveySince!==undefined){
       expansionMission.surveySince??=now;
       const angle=Math.atan2(home.y-goal.y,home.x-goal.x)+Math.floor((now-expansionMission.surveySince)/5)*Math.PI/4;
-      goal={x:goal.x+7*Math.cos(angle),y:goal.y+7*Math.sin(angle)};
+      goal={x:goal.x+7*directionCos(angle),y:goal.y+7*directionSin(angle)};
     }
   }
   if(dist(pos(missionBuilder),goal)>3) move(missionBuilder,goal);
@@ -4656,7 +4664,7 @@ if(readyArmy.length && crowdsRamp(Math.floor(front.x)-4,Math.floor(front.y)-4,9)
     S.openRally={base:front.id,time:now};
     if(origin && dist(origin,front)<5) for(const turn of [0,1,-1,2,-2,3,-3,4]) {
       const angle=bearing+turn*Math.PI/4;
-      const p={x:Math.round(front.x+9*Math.cos(angle)),y:Math.round(front.y+9*Math.sin(angle))};
+      const p={x:Math.round(front.x+9*directionCos(angle)),y:Math.round(front.y+9*directionSin(angle))};
       if(p.x<7||p.y<7||p.x>scope.getMapWidth()-7||p.y>scope.getMapHeight()-7||
         !scope.canSeeField(p.x,p.y)||!scope.positionIsPathable(p.x,p.y)||
         crowdsRamp(p.x-4,p.y-4,9)||!scope.isReachable(origin.x,origin.y,p.x,p.y)) continue;
@@ -4734,7 +4742,7 @@ function workshopExit(workshop,goal) {
   const toward=Math.atan2(target.y-center.y,target.x-center.x);
   for(const offset of [0,.5,-.5,1,-1,1.5,-1.5,2,-2,2.5,-2.5,Math.PI]){
     const angle=toward+offset;
-    const dx=Math.cos(angle),dy=Math.sin(angle);
+    const dx=directionCos(angle),dy=directionSin(angle);
     const scale=(workshop.getFieldValue('size')/2+1)/Math.max(Math.abs(dx),Math.abs(dy));
     const p={x:Math.round(center.x+dx*scale),y:Math.round(center.y+dy*scale)};
     if(![0,1].every(ix=>[0,1].every(iy=>scope.positionIsPathable(p.x+ix,p.y+iy))) || !usable(p))continue;
@@ -5303,7 +5311,7 @@ if(expansionMission && bases.length<expansionMission.number && !S.pending.Castle
   let found=false;
   for(let i=0;i<160 && !found;i++){
     const k=i%32,t=dir+Math.ceil(k/2)*(k%2?1:-1)*Math.PI/16,r=9+Math.floor(i/32);
-    const x=Math.round(m.x+r*Math.cos(t)-size/2),y=Math.round(m.y+r*Math.sin(t)-size/2);
+    const x=Math.round(m.x+r*directionCos(t)-size/2),y=Math.round(m.y+r*directionSin(t)-size/2);
     if(x<2||y<2||x+size>=scope.getMapWidth()||y+size>=scope.getMapHeight())continue;
     if(scope.getHeightLevel(x-1+size/2,y-1+size/2)!==scope.getHeightLevel(m.x,m.y))continue;
     if(scope.canSeeField(x,y)&&scope.canSeeField(x+size-1,y)&&scope.canSeeField(x,y+size-1)&&scope.canSeeField(x+size-1,y+size-1)&&!crowdsRamp(x,y,size))found=true;
@@ -5323,7 +5331,7 @@ if(expansionMission && !S.pending.Castle && bases.length<expansionMission.number
     const dx=m.x-rear.x,dy=m.y-rear.y,len=Math.max(1,Math.hypot(dx,dy));
     const direction=Math.atan2(dy,dx);
     const options=[0,Math.PI/3,-Math.PI/3,Math.PI/2,-Math.PI/2].map(a=>{
-      const x=m.x+8*Math.cos(direction+a),y=m.y+8*Math.sin(direction+a);
+      const x=m.x+8*directionCos(direction+a),y=m.y+8*directionSin(direction+a);
       const q=reachableFrom(bow,x,y);
       if(!q || dist(q,{x,y})>3 || scope.getHeightLevel(q.x,q.y)!==scope.getHeightLevel(m.x,m.y))return null;
       const separation=dist(q,pos(cover));
@@ -5428,7 +5436,7 @@ if(!S.launched && !attacking && visible.some(e=>e.type==='Wolf' && bases.some(b=
         const dir=Math.atan2(p.y-near.getY(),p.x-near.getX());
         let best=null;
         for(const offset of [0,0.65,-0.65,1.3,-1.3,1.95,-1.95,3.14]){
-          const q={x:Math.round(p.x+4*Math.cos(dir+offset)),y:Math.round(p.y+4*Math.sin(dir+offset))};
+          const q={x:Math.round(p.x+4*directionCos(dir+offset)),y:Math.round(p.y+4*directionSin(dir+offset))};
           if(!scope.positionIsPathable(q.x,q.y)||!scope.isReachable(Math.ceil(p.x),Math.ceil(p.y),q.x,q.y))continue;
           if(scope.getGroundDistance(Math.ceil(p.x),Math.ceil(p.y),q.x,q.y)>6)continue;
           const clearance=Math.min(...wolves.slice(0,5).map(e=>dist(pos(e),q)));
@@ -6231,7 +6239,7 @@ function controlFieldUnits(squad,state,contactIDs){
       const ranks=units.slice().sort((l,r)=>lateral(l)-lateral(r)||id(l)-id(r));
       firingArc=new Map(ranks.map((u,i)=>{
         const angle=((i+0.5)/ranks.length-0.5)*4.8;
-        const back=8*Math.cos(angle),side=8*Math.sin(angle);
+        const back=8*directionCos(angle),side=8*directionSin(angle);
         return [id(u),{x:goal.x-dx*back-dy*side,y:goal.y-dy*back+dx*side}];
       }));
     }
@@ -6300,15 +6308,16 @@ function controlFieldUnits(squad,state,contactIDs){
       const heading=Math.atan2(vy,vx);
       let choice=null,score=-Infinity;
       for(const diff of [0,0.55,-0.55,1.1,-1.1,1.8,-1.8,3.14]){
-        const dx=Math.cos(heading+diff),dy=Math.sin(heading+diff),q={x:a.x+dx*3.5,y:a.y+dy*3.5};
+        const dx=directionCos(heading+diff),dy=directionSin(heading+diff),q={x:a.x+dx*3.5,y:a.y+dy*3.5};
         if(!scope.positionIsPathable(Math.ceil(q.x),Math.ceil(q.y)))continue;
         let safety=2;
         for(const r of local){
           const step=Math.min(3.5,speed*Math.max(0,r.ticksToImpact-2));
           safety=Math.min(safety,Math.hypot(a.x+dx*step-r.x,a.y+dy*step-r.y)-radius-r.radius);
         }
-        const value=safety*8-Math.abs(diff);
-        if(value>score){score=value;choice=q;}
+        const value=movementScore(safety*8-Math.abs(diff));
+        // Split tied dodges by unit ID so the whole group does not turn the same way.
+        if(value>score || (value===score && diff<0 && key%2===1)){score=value;choice=q;}
       }
       if(choice)issueMicroOrder(mode,'Move',[u],choice);
     }
@@ -6444,10 +6453,10 @@ function advanceThroughSiege() {
         if (clearance((dest.x-a.x)/divisor,(dest.y-a.y)/divisor,target||shell?0:length)<0.65) {
           let escape=null,best=-Infinity;
           for (let n=0;n<16;n++) {
-            const vx=Math.cos(n*Math.PI/8),vy=Math.sin(n*Math.PI/8);
+            const vx=directionCos(n*Math.PI/8),vy=directionSin(n*Math.PI/8);
             const q={x:a.x+vx*2.5,y:a.y+vy*2.5};
             if (!scope.positionIsPathable(Math.ceil(q.x),Math.ceil(q.y))) continue;
-            const score=Math.min(0.9,clearance(vx,vy,2.5))*8-dist(q,dest);
+            const score=movementScore(Math.min(0.9,clearance(vx,vy,2.5))*8-dist(q,dest));
             if (score>best) {best=score;escape=q;}
           }
           if (escape) {dest=escape;target=null;shell=null;}

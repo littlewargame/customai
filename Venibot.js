@@ -30,10 +30,126 @@ var SEVEN_CONFIG = {
   debug: false, debugInterval: 10
 };
 
+// Per-game geometry. Only plain values survive between AI calls, never Scope wrappers.
+function predictStarts(friends, known, count, mines, width, height, distance) {
+  if(!count || friends.length!==known.length+count || mines.length<4) return [];
+  const transforms=[
+    p=>({x:width-p.x,y:height-p.y}),
+    p=>({x:width-p.x,y:p.y}),
+    p=>({x:p.x,y:height-p.y})
+  ];
+  if(width===height) transforms.push(p=>({x:p.y,y:p.x}),p=>({x:width-p.y,y:height-p.x}));
+  // Bucket mines so a two-tile tolerance for hand-built maps stays cheap.
+  const buckets=new Map();
+  const key=(x,y)=>x+','+y;
+  for(const m of mines) {
+    const k=key(Math.floor(m.x/3),Math.floor(m.y/3));
+    if(!buckets.has(k)) buckets.set(k,[]);
+    buckets.get(k).push(m);
+  }
+  function matches(p) {
+    const x=Math.floor(p.x/3),y=Math.floor(p.y/3);
+    for(let i=x-1;i<=x+1;i++) for(let j=y-1;j<=y+1;j++)
+      if(buckets.get(key(i,j))?.some(m=>distance(m,p)<=2)) return true;
+    return false;
+  }
+  const candidates=[];
+  for(const transform of transforms) {
+    const points=friends.map(transform);
+    if(points.some(p=>friends.some(f=>distance(p,f)<12) || !mines.some(m=>distance(m,p)<14))) continue;
+    if(known.some(k=>!points.some(p=>distance(p,k)<5))) continue;
+    const missing=points.filter(p=>!known.some(k=>distance(p,k)<5));
+    if(missing.length!==count) continue;
+    candidates.push({missing,score:mines.filter(m=>matches(transform(m))).length});
+  }
+  candidates.sort((a,b)=>b.score-a.score);
+  const best=candidates[0];
+  if(!best || best.score<mines.length*.8 || best.score-(candidates[1]?.score||0)<mines.length*.1) return [];
+  return best.missing;
+}
+
+function createMapIntel(scope,home,mines,distance) {
+  const width=scope.getMapWidth(),height=scope.getMapHeight(),team=scope.getMyTeamNumber();
+  const allies=[],opponents=[],starts={};
+  for(const n of scope.getArrayOfPlayerNumbers()) {
+    const t=scope.getTeamNumber(n);
+    if(!t) continue;
+    (t===team?allies:opponents).push(n);
+    starts[n]=scope.getStartLocationForPlayerNumber(n);
+  }
+  if(allies.some(n=>!starts[n])) {
+    const castles=scope.getBuildings({type:'Castle',team});
+    for(const n of allies) {
+      const own=castles.filter(c=>c.getOwnerNumber()===n);
+      if(!starts[n] && own.length===1) starts[n]={x:own[0].getX(),y:own[0].getY()};
+    }
+  }
+  const friendly=allies.map(n=>starts[n]).filter(Boolean);
+  const known=opponents.map(n=>starts[n]).filter(Boolean);
+  const missing=opponents.length-known.length;
+  const sites=mines.map((m,index)=>({x:m.getX(),y:m.getY(),id:m.getUnitID(),index}));
+  const guesses=friendly.length===allies.length ? predictStarts(friendly,known,missing,sites,width,height,distance) : [];
+  const byMine=Object.fromEntries(sites.map(m=>[m.id,m]));
+  const intel={byMine,width,height,allies,opponents,starts,known,missing,guesses,observed:[],sites,
+    cols:Math.ceil(width/10),rows:Math.ceil(height/10),ranks:new Map()};
+  if(!friendly.length) friendly.push(home);
+  for(const m of sites) m.friendlyDistance=Math.min(...friendly.map(p=>distance(p,m)));
+  intel.explore=sites.filter(m=>m.friendlyDistance>=14).sort((a,b)=>b.friendlyDistance-a.friendlyDistance||a.id-b.id);
+  for(const p of friendly.concat(known,guesses)) mineRanking(intel,p,distance);
+  refreshMapTargets(intel,home,distance);
+  return intel;
+}
+
+function mineRanking(intel,p,distance) {
+  const key=p.x+','+p.y;
+  if(!intel.ranks.has(key)) {
+    const distances={};
+    for(const m of intel.sites) distances[m.id]=distance(m,p);
+    const sorted=intel.sites.slice().sort((a,b)=>distances[a.id]-distances[b.id]||a.id-b.id);
+    intel.ranks.set(key,{distances,sorted,near:sorted.filter(m=>distances[m.id]<14)});
+  }
+  return intel.ranks.get(key);
+}
+
+function refreshMapTargets(intel,home,distance) {
+  const byHome=(a,b)=>distance(a,home)-distance(b,home)||a.x-b.x||a.y-b.y;
+  const targets=intel.known.concat(intel.observed.slice().sort(byHome),intel.guesses.slice().sort(byHome));
+  intel.targets=targets;
+  const ranks=targets.map(p=>mineRanking(intel,p,distance));
+  for(const m of intel.sites) m.enemyDistance=Math.min(...ranks.map(r=>r.distances[m.id]));
+  const origin=ranks[0]?.distances;
+  intel.search=targets.concat(origin ? intel.sites.slice().sort((a,b)=>origin[a.id]-origin[b.id]||a.x-b.x||a.y-b.y) : intel.explore);
+}
+
+// Only markerless opponents need vision checks. A sighting is an objective,
+// never proof that an expansion was the owner's original starting Castle.
+function updateMapSight(intel,scope,buildings,home,distance) {
+  if(!intel.missing) return;
+  let changed=false;
+  for(const b of buildings) {
+    if(b.getTypeName()!=='Castle' || intel.starts[b.getOwnerNumber()]) continue;
+    const x=b.getX(),y=b.getY();
+    if(!intel.observed.some(p=>p.x===x && p.y===y)) {
+      intel.observed.push({x,y});
+      changed=true;
+    }
+  }
+  for(const points of [intel.guesses,intel.observed]) {
+    for(let i=points.length-1;i>=0;i--) {
+      const p=points[i];
+      if(!scope.canSeeField(p.x,p.y)) continue;
+      if(points===intel.observed && buildings.some(b=>b.getTypeName()==='Castle' && b.getX()===p.x && b.getY()===p.y)) continue;
+      points.splice(i,1);
+      changed=true;
+    }
+  }
+  if(changed) refreshMapTargets(intel,home,distance);
+}
+
 // Four-connected traversal has the same reachability as the engine's grid:
 // a diagonal step requires both adjacent orthogonal cells to be open.
 function checkOpeningWall(mine,worker) {
-  const origin=mine.getBuildPosition(), width=scope.getMapWidth(), height=scope.getMapHeight();
+  const origin=mine.getBuildPosition(), width=mapIntel.width, height=mapIntel.height;
   if(width*height>150000) return null;
   const stride=width+2, index=(x,y)=>y*stride+x;
   const grid=new Uint8Array(stride*(height+2)), visits=new Int32Array(grid.length);
@@ -219,8 +335,8 @@ function openingCastleSpot(mine,worker,skip,barracks) {
   const barracksSize=scope.getTypeFieldValue('barracks','size');
   let best=null,score=Infinity,connected=false;
   const radius=Math.ceil(scope.getMineDistance())+7;
-  for(let x=Math.max(2,Math.floor(p.x)-radius);x<=Math.min(scope.getMapWidth()-size,Math.ceil(p.x)+radius);x++){
-    for(let y=Math.max(2,Math.floor(p.y)-radius);y<=Math.min(scope.getMapHeight()-size,Math.ceil(p.y)+radius);y++){
+  for(let x=Math.max(2,Math.floor(p.x)-radius);x<=Math.min(mapIntel.width-size,Math.ceil(p.x)+radius);x++){
+    for(let y=Math.max(2,Math.floor(p.y)-radius);y<=Math.min(mapIntel.height-size,Math.ceil(p.y)+radius);y++){
       const center={x:x-1+size/2,y:y-1+size/2},d=dist(center,p);
       const touches=barracks && d<=scope.getMineDistance()+4 && (
         ((x+size===barracks.x || barracks.x+barracksSize===x) && y<barracks.y+barracksSize && barracks.y<y+size) ||
@@ -242,7 +358,7 @@ function openingCastleSpot(mine,worker,skip,barracks) {
 function planNaturalOpening() {
   const worker=workers.find(onWalkableField);
   if(!worker)return;
-  const choices=mines.filter(m=>dist(pos(m),home)>=14 && enemyStarts.every(e=>dist(e,pos(m))>dist(home,pos(m))));
+  const choices=mines.filter(m=>dist(pos(m),home)>=14 && homeSideMine(m));
   const costs=mineRouteCosts(worker,choices.map(pos));
   const route=m=>costs[m.getX()+','+m.getY()]??Infinity;
   const mine=choices.filter(m=>Number.isFinite(route(m))).sort((a,b)=>route(a)-route(b)||id(a)-id(b))[0];
@@ -449,7 +565,7 @@ function observeTwoDen() {
     record.arrived.add(id(wolf));
     if(record.travel===undefined) {
       const worker=workers.find(onWalkableField);
-      if(worker) record.travel=naturalWolfRun(scope,worker,[scope.getStartLocationForPlayerNumber(owner),start],
+      if(worker) record.travel=naturalWolfRun(scope,worker,[mapIntel.starts[owner],start],
         mines,scope.getTypeFieldValue('wolf','movementSpeed')*20);
     }
     if(record.travel==null) continue;
@@ -670,7 +786,7 @@ function planOpeningExpansion() {
     const survey=!soloThird && earlyThird && !(now<S.nextArcherSurvey);
     if(!soloThird && !survey && !opening.prepareExpansion()) return null;
     const sites=mines.filter(m=>mineAvailable(m) && (!postOpening || !lowMine(m)) && !bases.some(b=>dist(b,pos(m))<14) &&
-      !memory.some(e=>buildingDeniesMine(e,pos(m))) && enemyStarts.every(e=>dist(e,pos(m))>dist(home,pos(m)))).map(m=>({...pos(m),mine:id(m)}));
+      !memory.some(e=>buildingDeniesMine(e,pos(m))) && homeSideMine(m)).map(m=>({...pos(m),mine:id(m)}));
     const independentBuilder=soloThird || (bases.length===1 && !S.proxyOpening && !S.archerOpening);
     const surveyor=independentBuilder ? builderNear(home,true) : army[0];
     if(!surveyor) return null;
@@ -1237,7 +1353,7 @@ function pursueMainRaider() {
     const lead=pos(bows[0]), candidates=[];
     search = null;
     const cx = Math.round(projection.x), cy = Math.round(projection.y);
-    const width=scope.getMapWidth(), height=scope.getMapHeight();
+    const {width,height}=mapIntel;
     for (let dx=-12; dx<=12; dx++) for (let dy=-12; dy<=12; dy++) {
       const x=cx+dx, y=cy+dy, key=x+','+y;
       if (x<1 || y<1 || x>=width-1 || y>=height-1 ||
@@ -2423,7 +2539,7 @@ function mineSurveyTile(scout,point,mine) {
   let best=null,bestDistance=Infinity;
   for(let dx=-4;dx<=4;dx++) for(let dy=-4;dy<=4;dy++) {
     const tx=x+dx,ty=y+dy,distance=(tx-point.x)**2+(ty-point.y)**2;
-    if(distance>=bestDistance || tx<1 || ty<1 || tx>=scope.getMapWidth() || ty>=scope.getMapHeight()) continue;
+    if(distance>=bestDistance || tx<1 || ty<1 || tx>=mapIntel.width || ty>=mapIntel.height) continue;
     if(scope.getHeightLevel(tx,ty)!==height || !scope.positionIsPathable(tx,ty) || !scope.isReachable(fromX,fromY,tx,ty)) continue;
     best={x:tx,y:ty}; bestDistance=distance;
   }
@@ -2441,11 +2557,18 @@ var byID = {};
 own.concat(buildings).forEach(u => { byID[id(u)] = u; });
 var typed = type => buildings.filter(b => b.getTypeName() === type);
 var done = type => typed(type).filter(b => !b.isUnderConstruction());
-var start = S.start || scope.getStartLocationForPlayerNumber(me) || (buildings[0] && pos(buildings[0]));
-if (!start) return;
-S.start = {...start};
-if (S.startingCastleId === undefined && done('Castle').length) S.startingCastleId=id(done('Castle')[0]);
-var home = done('Castle')[0] ? pos(done('Castle')[0]) : start;
+var mines = scope.getBuildings({type: 'Goldmine'}).sort(byId);
+const initialCastle=done('Castle')[0];
+if(!S.mapIntel) {
+  const origin=initialCastle || buildings[0] || own[0];
+  if(!origin) return;
+  S.mapIntel=createMapIntel(scope,pos(origin),mines,dist);
+  S.start=S.mapIntel.starts[me] || pos(origin);
+}
+const mapIntel=S.mapIntel;
+var start=S.start;
+if (S.startingCastleId === undefined && initialCastle) S.startingCastleId=id(initialCastle);
+var home = initialCastle ? pos(initialCastle) : start;
 var cost = type => scope.getTypeFieldValue(type.toLowerCase(), 'cost') || 0;
 const purchases=[];
 let productionBlock='';
@@ -2533,12 +2656,25 @@ if(activeScout?.getTypeName()==='Archer'){
   if(!point || dist(pos(scout),point)<(cover?cover.range*.6:3))delete S.returningScout;
   else returnScout(scout,{point});
 }
-var mines = scope.getBuildings({type: 'Goldmine'}).sort(byId);
+updateMapSight(mapIntel,scope,enemyBuildings,start,dist);
+const enemyStarts=mapIntel.targets;
+const homeRank=mineRanking(mapIntel,home,dist);
+// Gold mines are normally permanent. Fall back to live geometry on custom maps
+// that add, remove or move a mine, without retaining any old wrappers.
+let fixedMines=mines.length===mapIntel.sites.length;
+function homeSideMine(m) {
+  if(!fixedMines) return enemyStarts.every(e=>dist(e,pos(m))>dist(home,pos(m)));
+  return mapIntel.byMine[id(m)].enemyDistance>homeRank.distances[id(m)];
+}
 S.unsafeMines=S.unsafeMines||{};
 S.surveyedMines=S.surveyedMines||{};
-for(const m of mines) if(scope.canSeeField(m.getX(),m.getY())) {
-  const gold=m.getValue('gold');
-  S.surveyedMines[id(m)]={time:now,available:gold>0,gold};
+for(let i=0;i<mines.length;i++) {
+  const m=mines[i],x=m.getX(),y=m.getY(),site=mapIntel.sites[i];
+  if(fixedMines && (id(m)!==site.id || x!==site.x || y!==site.y)) fixedMines=false;
+  if(scope.canSeeField(x,y)) {
+    const gold=m.getValue('gold');
+    S.surveyedMines[id(m)]={time:now,available:gold>0,gold};
+  }
 }
 const surveySafe=m=>!(S.unsafeMines[m.getX()+','+m.getY()]>now);
 // Neutral mines' positions are public map information; depletion is read only in vision.
@@ -2546,7 +2682,15 @@ var mineAvailable = m => S.surveyedMines[id(m)]?.available!==false;
 var observedPower=e=>P.power(e)*(e.lastPositionCleared?0.15:1)*Math.max(0.25,1-(now-e.seen)/C.memorySeconds);
 var bases = typed('Castle').map(b => {
   const p = pos(b);
-  const mine = mines.filter(m => mineAvailable(m) && dist(pos(m),p) < 14).sort((a,b) => dist(pos(a),p)-dist(pos(b),p) || id(a)-id(b))[0];
+  let mine;
+  if(fixedMines) {
+    const rank=p.x===home.x && p.y===home.y ? homeRank : mineRanking(mapIntel,p,dist);
+    const nearest=rank.near.find(site=>mineAvailable(mines[site.index]));
+    if(nearest) mine=mines[nearest.index];
+  } else {
+    mine=mines.filter(m=>mineAvailable(m) && dist(pos(m),p)<14)
+      .sort((a,b)=>dist(pos(a),p)-dist(pos(b),p)||byId(a,b))[0];
+  }
   const threats = memory.filter(e => e.damage > 0 && dist(e,p) < C.threatRadius + Math.min(8,e.uncertainty));
   const threat = threats.reduce((sum,e) => sum+observedPower(e),0);
   const support = observations.filter(u => u.building && u.damage > 0 && dist(u,p)<14).reduce((sum,u) => sum+P.power(u),0);
@@ -2984,8 +3128,7 @@ Object.keys(S.pending).forEach(type => {
   } else usedWorkers[p.worker]=true;
 });
 
-const enemyStarts=scope.getArrayOfPlayerNumbers().filter(n=>scope.getTeamNumber(n)!==scope.getMyTeamNumber()&&scope.getTeamNumber(n)!==0)
-  .map(n=>scope.getStartLocationForPlayerNumber(n)).filter(Boolean);
+
 // The scout records its approach so the rendezvous is on a route it actually walked.
 function groupedScout() {
   const state=S.groupedScout ||= {trail:[],checked:[],rallies:{}};
@@ -3046,7 +3189,7 @@ function groupedScout() {
       if(!survey.arrived && dist(pos(scout),pos(site))<15) survey.arrived=now;
       while(survey.step<offsets.length && (!survey.arrived || now-survey.arrived<24)) {
         const [dx,dy]=offsets[survey.step], x=Math.round(site.getX()+dx),y=Math.round(site.getY()+dy);
-        if(x>0 && y>0 && x<scope.getMapWidth() && y<scope.getMapHeight() && !scope.canSeeField(x,y)){
+        if(x>0 && y>0 && x<mapIntel.width && y<mapIntel.height && !scope.canSeeField(x,y)){
           const q=mineSurveyTile(scout,{x,y},pos(site)) || reachableFrom(scout,x,y);
           if(q && dist(pos(scout),q)>1.5 && !(survey.arrived && survey.step===survey.moving && now-Math.max(survey.since,survey.arrived)>10)){
             if(survey.moving!==survey.step){survey.moving=survey.step;survey.since=now;}
@@ -3415,7 +3558,7 @@ function placement(type,base) {
         const t=Math.max(0,Math.min(1,((p.x+size/2-base.x)*dx+(p.y+size/2-base.y)*dy)/Math.max(1,dx*dx+dy*dy)));
         if(dist({x:p.x+size/2,y:p.y+size/2},{x:base.x+t*dx,y:base.y+t*dy})<2.5) continue;
       }
-      if (p.x<2||p.y<2||p.x+size>=scope.getMapWidth()||p.y+size>=scope.getMapHeight()) continue;
+      if (p.x<2||p.y<2||p.x+size>=mapIntel.width||p.y+size>=mapIntel.height) continue;
       // Keep each expansion on its gold mine's level.
       if(type==='Castle' && scope.getHeightLevel(p.x-1+size/2,p.y-1+size/2)!==scope.getHeightLevel(a.x,a.y)) continue;
       if (!scope.canSeeField(p.x,p.y) || !scope.canSeeField(p.x+size-1,p.y+size-1) ||
@@ -3454,7 +3597,7 @@ function placement(type,base) {
         let clear=true;
         for(let x=p.x-2;clear && x<p.x+size+2;x++) for(let y=p.y-2;y<p.y+size+2;y++) {
           if(x>=p.x && x<p.x+size && y>=p.y && y<p.y+size) continue;
-          if(x<1 || y<1 || x>=scope.getMapWidth()-1 || y>=scope.getMapHeight()-1 ||
+          if(x<1 || y<1 || x>=mapIntel.width-1 || y>=mapIntel.height-1 ||
              !scope.positionIsPathable(x,y)) { clear=false; break; }
         }
         if(!clear) continue;
@@ -4312,9 +4455,9 @@ else if(!S.secureMine || now-S.secureMine.time>60 || (!S.secureMine.empty && hos
       !(S.surveyedMines[S.secureMine.mine]?.time>=S.secureMine.time)) {
     S.deferredMine={mine:S.secureMine.mine,until:now+65};
   }
-  const near=mines.filter(m=>mineAvailable(m) && !bases.some(b=>dist(b,pos(m))<14) &&
-    !hostileSite(pos(m)) && enemyStarts.every(e=>dist(e,pos(m))>dist(home,pos(m))))
-    .sort((a,b)=>dist(pos(a),home)-dist(pos(b),home)||id(a)-id(b)).slice(0,4);
+  const near=(fixedMines ? homeRank.sorted.map(site=>mines[site.index]) : mines.slice().sort((a,b)=>dist(pos(a),home)-dist(pos(b),home)||byId(a,b)))
+    .filter(m=>mineAvailable(m) && !bases.some(b=>dist(b,pos(m))<14) &&
+    !hostileSite(pos(m)) && homeSideMine(m)).slice(0,4);
   const origin=army[0],from=reachableFrom(origin,home.x,home.y);
   const routes=[];
   if(from) for(const m of near) {
@@ -4354,10 +4497,16 @@ if(!S.returningScout && !expansionMission && (bases.length>=4 || typed('Castle')
 }
 if(scout) {
   const expansionNeeded=needsSurvey;
-  const points=mines.filter(m=>surveySafe(m)&&mineAvailable(m)&&(!postOpening || !lowMine(m))&&!bases.some(b=>dist(b,pos(m))<14)&&
-    !memory.some(e=>(e.building||e.damage>0)&&dist(e,pos(m))<13)).map(pos);
+  const candidates=mines.filter(m=>surveySafe(m)&&mineAvailable(m)&&(!postOpening || !lowMine(m))&&!bases.some(b=>dist(b,pos(m))<14)&&
+    !memory.some(e=>(e.building||e.damage>0)&&dist(e,pos(m))<13));
+  const points=candidates.map(pos);
   if(securedGoal && !points.some(p=>p.x===securedGoal.x&&p.y===securedGoal.y)) points.push(securedGoal);
   if(!expansionNeeded) points.push(...enemyStarts);
+  let explore;
+  if(fixedMines && !expansionNeeded && !enemyStarts.length && mapIntel.missing) {
+    const eligible=new Set(candidates.map(id));
+    explore=mapIntel.explore.find(p=>!S.surveyedMines[p.id] && eligible.has(p.id));
+  }
   if(points.length) {
     points.sort(compareHomeDistance);
     if (expansionNeeded) points.splice(6);
@@ -4365,9 +4514,11 @@ if(scout) {
     if(expansionNeeded && (!S.mineRoutes || S.mineRoutes.key!==routeKey || now-S.mineRoutes.time>30)) {
       S.mineRoutes={time:now,key:routeKey,costs:mineRouteCosts(scout,points)};
     }
-    const rank=p=>expansionNeeded?(S.mineRoutes.costs[p.x+','+p.y]??Infinity):dist(p,home);
-    points.sort((a,b)=>rank(a)-rank(b)||a.x-b.x||a.y-b.y);
-    let target=securedGoal || (expansionNeeded?points[0]:points[S.scoutIndex%points.length]);
+    if(expansionNeeded) {
+      const rank=p=>S.mineRoutes.costs[p.x+','+p.y]??Infinity;
+      points.sort((a,b)=>rank(a)-rank(b)||a.x-b.x||a.y-b.y);
+    }
+    let target=securedGoal || explore || (expansionNeeded?points[0]:points[S.scoutIndex%points.length]);
     if(!expansionNeeded&&dist(pos(scout),target)<7) { S.scoutIndex++; target=points[S.scoutIndex%points.length]; }
     // At the mine itself a worker can see the mine but lose sight of legal Castle footprints.
     if(expansionNeeded) {
@@ -4455,7 +4606,7 @@ function perimeterProbe() {
     const bearing=Math.atan2(enemy.y-site.y,enemy.x-site.x);
     for(const offset of [0,0.5,-0.5,1,-1]) {
       const point={x:Math.round(site.x+16*directionCos(bearing+offset)),y:Math.round(site.y+16*directionSin(bearing+offset))};
-      if(point.x<1 || point.y<1 || point.x>=scope.getMapWidth()-1 || point.y>=scope.getMapHeight()-1 || !scope.positionIsPathable(point.x,point.y)) continue;
+      if(point.x<1 || point.y<1 || point.x>=mapIntel.width-1 || point.y>=mapIntel.height-1 || !scope.positionIsPathable(point.x,point.y)) continue;
       const scout=nearby.filter(u=>u.getCurrentHP()>=u.getEffectiveValue('hp')).sort((a,b)=>dist(pos(a),point)-dist(pos(b),point)||byId(a,b))[0];
       if(!scout || !onWalkableField(scout)) continue;
       const length=scope.getGroundDistance(Math.ceil(scout.getX()),Math.ceil(scout.getY()),point.x,point.y);
@@ -4665,7 +4816,7 @@ if(readyArmy.length && crowdsRamp(Math.floor(front.x)-4,Math.floor(front.y)-4,9)
     if(origin && dist(origin,front)<5) for(const turn of [0,1,-1,2,-2,3,-3,4]) {
       const angle=bearing+turn*Math.PI/4;
       const p={x:Math.round(front.x+9*directionCos(angle)),y:Math.round(front.y+9*directionSin(angle))};
-      if(p.x<7||p.y<7||p.x>scope.getMapWidth()-7||p.y>scope.getMapHeight()-7||
+      if(p.x<7||p.y<7||p.x>mapIntel.width-7||p.y>mapIntel.height-7||
         !scope.canSeeField(p.x,p.y)||!scope.positionIsPathable(p.x,p.y)||
         crowdsRamp(p.x-4,p.y-4,9)||!scope.isReachable(origin.x,origin.y,p.x,p.y)) continue;
       const length=scope.getGroundDistance(origin.x,origin.y,p.x,p.y);
@@ -4794,14 +4945,14 @@ let enemyTarget=memory.filter(e=>e.building).sort((a,b)=>dist(a,front)-dist(b,fr
 if(!enemyTarget && S.launched && mainMembers.length) {
   // After clearing a start location, look for expansions before sweeping the remaining map.
   const origin=enemyStarts[0]||home;
-  const sites=enemyStarts.concat(mines.map(pos).sort((a,b)=>dist(a,origin)-dist(b,origin)||a.x-b.x||a.y-b.y));
-  const cols=Math.ceil(scope.getMapWidth()/10), rows=Math.ceil(scope.getMapHeight()/10);
+  const sites=fixedMines ? mapIntel.search : enemyStarts.concat(mines.map(pos).sort((a,b)=>dist(a,origin)-dist(b,origin)||a.x-b.x||a.y-b.y));
+  const {cols,rows}=mapIntel;
   const total=sites.length+cols*rows;
   if(!S.search) S.search={index:0,since:now};
   for(let attempt=0;attempt<8;attempt++) {
     const i=S.search.index, cell=i-sites.length, row=Math.floor(cell/cols);
     const col=row%2 ? cols-1-(cell%cols) : cell%cols;
-    const p=i<sites.length ? sites[i] : {x:Math.min(scope.getMapWidth()-2,5+10*col),y:Math.min(scope.getMapHeight()-2,5+10*row)};
+    const p=i<sites.length ? sites[i] : {x:Math.min(mapIntel.width-2,5+10*col),y:Math.min(mapIntel.height-2,5+10*row)};
     if(!scope.canSeeField(p.x,p.y) && now-S.search.since<65) { enemyTarget=p; break; }
     S.search.index=(i+1)%total; S.search.since=now;
   }
@@ -5312,7 +5463,7 @@ if(expansionMission && bases.length<expansionMission.number && !S.pending.Castle
   for(let i=0;i<160 && !found;i++){
     const k=i%32,t=dir+Math.ceil(k/2)*(k%2?1:-1)*Math.PI/16,r=9+Math.floor(i/32);
     const x=Math.round(m.x+r*directionCos(t)-size/2),y=Math.round(m.y+r*directionSin(t)-size/2);
-    if(x<2||y<2||x+size>=scope.getMapWidth()||y+size>=scope.getMapHeight())continue;
+    if(x<2||y<2||x+size>=mapIntel.width||y+size>=mapIntel.height)continue;
     if(scope.getHeightLevel(x-1+size/2,y-1+size/2)!==scope.getHeightLevel(m.x,m.y))continue;
     if(scope.canSeeField(x,y)&&scope.canSeeField(x+size-1,y)&&scope.canSeeField(x,y+size-1)&&scope.canSeeField(x+size-1,y+size-1)&&!crowdsRamp(x,y,size))found=true;
   }
@@ -5390,7 +5541,8 @@ if(!S.launched && !attacking && visible.some(e=>e.type==='Wolf' && bases.some(b=
     const sites=bases.filter(b=>b.mine);
     const anchor=sites.slice().sort((a,b)=>{
       const danger=v=>enemies.filter(e=>dist(pos(e),v)<19).length;
-      return danger(b)-danger(a)||dist(a,enemy)-dist(b,enemy);
+      // Fixed-team maps can have no assigned enemy starts. Keep site order on ties.
+      return danger(b)-danger(a)||(enemy ? dist(a,enemy)-dist(b,enemy) : 0);
     })[0]||home;
     const focus=anchor;
     const fights=enemies.map(e=>({e,miners:miners.filter(w=>distance(w,e)<4.5),wolves:enemies.filter(f=>distance(f,e)<6)}))
@@ -5763,8 +5915,8 @@ function respondToIncomingFire() {
     if(!sieging && !pursuing) continue;
     const lead=scouts[0];
     let point=null, best=Infinity;
-    for(let x=Math.max(1,Math.ceil(hit.x)-11);x<Math.min(scope.getMapWidth(),hit.x+12);x++)
-      for(let y=Math.max(1,Math.ceil(hit.y)-11);y<Math.min(scope.getMapHeight(),hit.y+12);y++) {
+    for(let x=Math.max(1,Math.ceil(hit.x)-11);x<Math.min(mapIntel.width,hit.x+12);x++)
+      for(let y=Math.max(1,Math.ceil(hit.y)-11);y<Math.min(mapIntel.height,hit.y+12);y++) {
         if(!aligned({x,y}) || scope.canSeeField(x,y) || !scope.positionIsPathable(x,y)) continue;
         const score=pursuing ? dist({x,y},state.catapult.lastSeen) :
           Math.hypot(x-hit.x-8*d.x/length,y-hit.y-8*d.y/length);

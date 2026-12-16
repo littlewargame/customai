@@ -262,6 +262,20 @@ function switchToOG(scope,pick){
   scope.armyMovement?.clearRoutes?.();
 }
 
+// Reuse the opening's opponent slots. Only chat needs display names.
+// Strip message delimiters before passing names to the worker chat protocol.
+function greetOpponents(scope) {
+  const players=typeof game!=='undefined' && game?.players;
+  const names=[];
+  for(const n of scope.seven?.mapIntel?.opponents || []){
+    const name=players?.[n]?.name;
+    if(typeof name!=='string')continue;
+    const label=name.replace(/[$~\r\n]/g,'').trim();
+    if(label)names.push(label);
+  }
+  scope.chatMsg(names.length?'gl hf, '+names.join(', '):'gl hf');
+}
+
 // A sighting at the natural can precede a dive into the main.
 function observeRaid(scope,bases,visible,now){
   if(bases.some(b=>visible.some(e=>e.type==='Raider' && Math.hypot(e.x-b.x,e.y-b.y)<25)))scope.seven.lastRaid=now;
@@ -1117,9 +1131,11 @@ function defendRaids(scope,pick){
   if(respond())for(const ms of [200,400,600,800])scope.setTimeout(respond,ms);
 }
 
+const firstUpdate=!scope.venibotSelection;
 const choice=chooseOpening(scope,null);
 switchForTowers(scope,choice);
 const result=runOpening(scope,choice,choice.name==='beast'?playBeast:choice.name==='mech'?playMech:playOG);
+if(firstUpdate)greetOpponents(scope);
 if(result!=='worker-rush'){defendRaids(scope,choice);return result;}
 choice.workerFrom=choice.name;
 switchToOG(scope,choice);

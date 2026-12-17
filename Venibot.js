@@ -2156,30 +2156,6 @@ function updateMapSight(intel,scope,buildings,home,distance) {
   if(changed) refreshMapTargets(intel,home,distance);
 }
 
-// Use reachable mine edges: the centre of a gold mine is blocked terrain.
-function naturalWolfRun(scope, worker, starts, mines, speed) {
-  if(!worker || !speed || starts.some(p=>!p)) return null;
-  const seed={x:Math.ceil(worker.getX()),y:Math.ceil(worker.getY())};
-  const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
-  const edge=p=>{
-    const q=scope.getClosestReachableField(seed.x,seed.y,p.x,p.y);
-    return q && distance(q,p)<6 ? q : null;
-  };
-  const walk=(a,b)=>scope.getGroundDistanceForType(a.x,a.y,b.x,b.y,'wolf');
-  const approaches=mines.map(m=>({mine:{x:m.getX(),y:m.getY()},id:m.getUnitID()}))
-    .map(m=>({...m,edge:edge(m.mine)})).filter(m=>m.edge);
-  const ends=starts.map((start,i)=>{
-    const from=edge(start);
-    if(!from) return null;
-    return approaches.filter(m=>distance(start,m.mine)>=14 && distance(start,m.mine)<distance(starts[1-i],m.mine))
-      .map(m=>({...m,length:walk(from,m.edge)})).filter(m=>m.length>0)
-      .sort((a,b)=>a.length-b.length || a.id-b.id)[0]?.edge;
-  });
-  if(ends.some(p=>!p)) return null;
-  const length=walk(ends[0],ends[1]);
-  return length>0 ? length/speed : null;
-}
-
 function observeTwoDen() {
   if(S.reachedTwoBaseSaturation) return;
   if(workers.length>=2*C.workersPerMine && bases.length>=2) {
@@ -2211,16 +2187,14 @@ function observeTwoDen() {
     record.lastContact=now;
     if(S.is2Den) continue;
     record.arrived.add(id(wolf));
-    if(record.travel===undefined) {
-      const worker=workers.find(onWalkableField);
-      if(worker) record.travel=naturalWolfRun(scope,worker,[mapIntel.starts[owner],start],
-        mines,scope.getTypeFieldValue('wolf','movementSpeed')*20);
-    }
-    if(record.travel==null) continue;
-    const oneDenArrival=denReady+record.travel+record.arrived.size*trainSeconds;
+    // A forward Den can produce right beside the base. Its first Wolf
+    // tells us nothing about parallel production. Allow zero travel time
+    // and require distinct arrivals from the same player.
+    if(record.arrived.size<2) continue;
+    const oneDenArrival=denReady+record.arrived.size*trainSeconds;
     if(now<oneDenArrival) {
       scope.traceVenibot?.('two-den',owner,record.arrived.size,oneDenArrival);
-      S.is2Den={owner,time:now,arrived:record.arrived.size,travel:record.travel,oneDenArrival};
+      S.is2Den={owner,time:now,arrived:record.arrived.size,oneDenArrival};
     }
   }
 }
@@ -5510,17 +5484,7 @@ if(openingPlan && (openingPlan.fallbackWall || openingPlan.wall) && bases.length
 if(openingPlan) for(const type of ['House','Barracks','Castle']){
   if(type==='Castle'?bases.length>=2:typed(type).length>0) openingPlan.completed[type]=true;
 }
-// A forward Den can send its first Wolf into the expansion before the Castle is funded.
-const mainMineBase=bases.find(b=>b.id===S.startingCastleId && b.mine);
-if(mainMineBase && (now<145 || (S.is2Den && now<165)) &&
-   visible.some(e=>e.type==='Wolf' && dist(e,mainMineBase)<42))
-  S.earlyWolfAt=now;
-const earlyWolves=mainMineBase && now-S.earlyWolfAt<140 && bases.length<=2;
-// A late tower needs cover past the fourth Archer. Let a larger army
-// break the hold even when terrain leaves no tower site.
-const defendOutpost=earlyWolves && bases.length===1 &&
-  (army.length<4 || (army.length<6 && !done('Watchtower').length));
-const expansionMission=S.expansionMission=defendOutpost ? null : planOpeningExpansion();
+const expansionMission=S.expansionMission=planOpeningExpansion();
 const missionBuilder=expansionMission && byID[expansionMission.builder];
 const independentNatural=expansionMission?.independentBuilder && !S.proxyOpening;
 if(expansionMission) {
@@ -6165,20 +6129,13 @@ if (S.phase===1 && bases.length===1 && !S.proxyOpening) {
   if (denied || forwardPair || S.blockedNaturalFootprint) S.proxyOpening=true;
 }
 if (bases.length>1) { S.proxyOpening=false; S.blockedNaturalFootprint=false; }
-const holdNatural=defendOutpost || (S.proxyOpening && army.length<8);
-const outpost=done('Barracks')[0];
-// Never liquidate an expansion to fund a forbidden purchase.
-if(earlyWolves && outpost && constructionAllowed('Build Watchtower') && !typed('Watchtower').some(b=>dist(pos(b),pos(outpost))<10)) {
-  if(openingCastle && budget<cost('Watchtower') && byID[openingCastle.id].getValue('buildTicksLeft')>400)
-    scope.order('Cancel',[byID[openingCastle.id]]);
-  ensure('Watchtower',typed('Watchtower').length+1,pos(outpost));
-}
+const holdNatural=S.proxyOpening && army.length<8;
 if (S.proxyOpening) targets.Barracks=2;
 const firstNatural=opening.firstNatural();
 const unpaidNatural=S.pending.Castle && bases.length===1 &&
   byID[S.pending.Castle.worker]?.getCurrentOrderName()!=='Build Castle';
 if(unpaidNatural) castleReserve=reserved=cost('Castle');
-const savingForFirstNatural=!defendOutpost && firstNatural && bases.length===1 && (!S.pending.Castle || unpaidNatural);
+const savingForFirstNatural=firstNatural && bases.length===1 && (!S.pending.Castle || unpaidNatural);
 const workerTarget=savingForFirstNatural?12:Math.min(C.maxWorkers,Math.max(C.workerPriorityFloor,
   now-S.lastRaid<90 && done('Castle').length===2 ? 32 : 0,
   (safeBases.length+incomingMines)*C.workersPerMine+surveyWorker));
@@ -6191,7 +6148,7 @@ const supplyBuffer=Math.max(3,Math.ceil(C.housingLeadSeconds*(supplyRate('Barrac
 // The second Castle also supplies housing. With room for an Archer and a surveyed
 // natural, keep its 350 gold ahead of an early second House.
 if(!holdNatural && S.commander?.objective==='expand' && !raided && !emergency && !S.pending.Castle && bases.length<targets.Castle) castleReserve=cost('Castle');
-const naturalHousing=!defendOutpost && firstNatural && done('Castle').length===1 && typed('House').length>=1;
+const naturalHousing=firstNatural && done('Castle').length===1 && typed('House').length>=1;
 if (!typed('House').length || (workerRush && needsHomeHouse) || (!naturalHousing && capacity+pendingSupply<cap && capacity+pendingSupply-supply<supplyBuffer)) ensure('House',typed('House').length+1,needsHomeHouse?home:undefined);
 // Two working Barracks can spend every delivery while vision of a Castle footprint
 // flickers. Keep the price available during a short, adequately defended survey.
@@ -6275,12 +6232,6 @@ for(const building of damagedBuildings){
   const finishingDrop=previous && deposit?.worker===id(previous) && !usedWorkers[id(previous)] &&
     now-deposit.start<3;
   let worker=continuing||finishingDrop?previous:null;
-  // Use a guard already at the tower instead of pulling a distant miner.
-  if(!worker && defendOutpost && building.getTypeName()==='Watchtower' && S.towerGuard) {
-    worker=workers.filter(w=>S.towerGuard.includes(id(w)) && w.getCurrentHP()>35 &&
-      dist(pos(w),point)<4 && !/^Build |Repair/.test(w.getCurrentOrderName()))
-      .sort((a,b)=>dist(pos(a),point)-dist(pos(b),point)||byId(a,b))[0];
-  }
   if(!worker){
     const available=workers.filter(w=>id(w)!==S.expansionMission?.builder &&
       !defence.managedWorkers.has(id(w)) && w.getCurrentHP()>0);
@@ -8108,43 +8059,6 @@ function respondToIncomingFire() {
   }
 }
 respondToIncomingFire();
-// Cover the builder with five Workers until the tower can fire.
-// A return attack-move can immediately reacquire a retreating Wolf.
-if(defendOutpost && outpost) {
-  const post=pos(outpost);
-  const tower=typed('Watchtower').find(b=>dist(pos(b),post)<10);
-  const point=tower ? pos(tower) : post;
-  const wolves=visible.filter(e=>e.type==='Wolf' && dist(e,post)<13);
-  const target=wolves.sort((a,b)=>a.hp-b.hp || a.id-b.id)[0];
-  const victim=target && enemyWrappers.find(u=>id(u)===target.id);
-  if(!S.towerGuard) S.towerGuard=workers.filter(w=>!usedWorkers[id(w)] && !/^Build |Repair/.test(w.getCurrentOrderName()))
-    .sort((a,b)=>dist(pos(a),post)-dist(pos(b),post)||byId(a,b)).slice(0,5).map(id);
-  for(const w of workers) {
-    if(/^Build |Repair/.test(w.getCurrentOrderName()) || S.pending.Watchtower?.worker===id(w) ||
-       (tower && repairers[id(tower)]===id(w))) continue;
-    // One guard stays for immediate repairs. Release the other four to the main
-    // mine as soon as the tower can shoot, even if Wolves linger nearby.
-    const guarding=tower && !tower.isUnderConstruction() ? id(w)===S.towerGuard[0] : S.towerGuard.includes(id(w));
-    if(guarding && w.getCurrentHP()>35) {
-      if(victim && dist(target,point)<5 && dist(pos(w),point)<6) scope.order('Attack',[w],{unit:victim});
-      else if(dist(pos(w),point)>3) scope.order('Move',[w],point);
-      else scope.order('Hold Position',[w]);
-    } else if(w.getCurrentOrderName()!=='Mine' && !usedWorkers[id(w)]) scope.order('Mine',[w],{unit:mainMineBase.mine});
-  }
-  for(const u of army) {
-    if(u.getTypeName()==='Archer' && wolves.length) {
-      const a=ownSnapshots[id(u)];
-      const inRange=wolves.find(e=>P.edge(a,e)<=a.range);
-      if(dist(a,point)>3 && (!inRange || wolves.some(e=>P.edge(a,e)<3)))
-        scope.order('Move',[u],point);
-      else if(inRange) scope.order('Attack',[u],{unit:enemyWrappers.find(e=>id(e)===inRange.id)});
-      else scope.order('Hold Position',[u]);
-    } else if(victim && dist(target,post)<8) scope.order('Attack',[u],{unit:victim});
-    else if(dist(pos(u),point)>4) scope.order('Move',[u],point);
-    else scope.order('Hold Position',[u]);
-  }
-}
-
 // For this two-Den wall defense, wait for Wolves to enter the protected economy.
   // Issue one group order so the distant miners start at the same time as the nearest.
   function defendInsideWall(){
@@ -8215,11 +8129,6 @@ sevenHandleChat(chat, objective, sevenCommanderReports);
 if(C.debug&&now-S.lastDebug>=C.debugInterval) { console.log('[Venibot] '+JSON.stringify(S.debug)); S.lastDebug=now; }
 // Bound histories and remove dead-unit bookkeeping; investment records remain for loss auditing.
 for(const table of [S.jobs,S.jobMines,S.orders]) Object.keys(table).forEach(k=>{if(!byID[k])delete table[k];});
-
-// The outpost controller already gave the Archers their orders. Field micro
-// would override them between updates and kite away from the tower.
-// After losing a natural, leave the retake force free to disengage.
-if(defendOutpost && outpost && !S.retakeNatural) return;
 
 // Use the same reload step and screen geometry for escorts and assigned guards.
 function defensiveStep(a,close,enemies,screen,workerScreen,marchingToNatural) {
@@ -12048,30 +11957,6 @@ function updateMapSight(intel,scope,buildings,home,distance) {
   if(changed) refreshMapTargets(intel,home,distance);
 }
 
-// Use reachable mine edges: the centre of a gold mine is blocked terrain.
-function naturalWolfRun(scope, worker, starts, mines, speed) {
-  if(!worker || !speed || starts.some(p=>!p)) return null;
-  const seed={x:Math.ceil(worker.getX()),y:Math.ceil(worker.getY())};
-  const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
-  const edge=p=>{
-    const q=scope.getClosestReachableField(seed.x,seed.y,p.x,p.y);
-    return q && distance(q,p)<6 ? q : null;
-  };
-  const walk=(a,b)=>scope.getGroundDistanceForType(a.x,a.y,b.x,b.y,'wolf');
-  const approaches=mines.map(m=>({mine:{x:m.getX(),y:m.getY()},id:m.getUnitID()}))
-    .map(m=>({...m,edge:edge(m.mine)})).filter(m=>m.edge);
-  const ends=starts.map((start,i)=>{
-    const from=edge(start);
-    if(!from) return null;
-    return approaches.filter(m=>distance(start,m.mine)>=14 && distance(start,m.mine)<distance(starts[1-i],m.mine))
-      .map(m=>({...m,length:walk(from,m.edge)})).filter(m=>m.length>0)
-      .sort((a,b)=>a.length-b.length || a.id-b.id)[0]?.edge;
-  });
-  if(ends.some(p=>!p)) return null;
-  const length=walk(ends[0],ends[1]);
-  return length>0 ? length/speed : null;
-}
-
 function observeTwoDen() {
   if(S.reachedTwoBaseSaturation) return;
   if(workers.length>=2*C.workersPerMine && bases.length>=2) {
@@ -12103,16 +11988,14 @@ function observeTwoDen() {
     record.lastContact=now;
     if(S.is2Den) continue;
     record.arrived.add(id(wolf));
-    if(record.travel===undefined) {
-      const worker=workers.find(onWalkableField);
-      if(worker) record.travel=naturalWolfRun(scope,worker,[mapIntel.starts[owner],start],
-        mines,scope.getTypeFieldValue('wolf','movementSpeed')*20);
-    }
-    if(record.travel==null) continue;
-    const oneDenArrival=denReady+record.travel+record.arrived.size*trainSeconds;
+    // A forward Den can produce right beside the base. Its first Wolf
+    // tells us nothing about parallel production. Allow zero travel time
+    // and require distinct arrivals from the same player.
+    if(record.arrived.size<2) continue;
+    const oneDenArrival=denReady+record.arrived.size*trainSeconds;
     if(now<oneDenArrival) {
       scope.traceVenibot?.('two-den',owner,record.arrived.size,oneDenArrival);
-      S.is2Den={owner,time:now,arrived:record.arrived.size,travel:record.travel,oneDenArrival};
+      S.is2Den={owner,time:now,arrived:record.arrived.size,oneDenArrival};
     }
   }
 }

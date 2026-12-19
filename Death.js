@@ -13,7 +13,6 @@ var mapw = scope.getMapWidth();
 var maph = scope.getMapHeight();
 var random = scope.getRandomNumber(1, 8);
 var allPlayers = scope.getArrayOfPlayerNumbers();
-var randomb = scope.getRandomNumber(1, 4);
 var randomc = scope.getRandomNumber(-6, 5);
 var randomu = scope.getRandomNumber(1, 2);
 
@@ -117,6 +116,14 @@ if(Castles.length > 0){
         }
     }
 }
+// The spot with the shortest walk to a goldmine, looked for again only once something blocks it
+function castleSpotFor(mine) {
+    var known = scope.castleSpot;
+    if (!known || known.mine !== mine.getUnitID() || !known.spot || !scope.canBuildAt(known.spot.x, known.spot.y, "castle")) {
+        known = scope.castleSpot = {mine: mine.getUnitID(), spot: scope.getClosestBuildSpot("castle", mine)};
+    }
+    return known.spot && {x: known.spot.x, y: known.spot.y};
+}
 //4x4
 
 
@@ -192,46 +199,9 @@ for(var l = 0; l < Castles.length; l++){
         }
         if(gold > 350){
             if(Castles.length < 3 && nearestunMined){
-                if(randomb === 1){
-                    for(let x=-4; x<=4; ++x){
-                        for(let y=-4; y<=4; ++y){
-                            if(scope.getHeightLevel(nearestunMined.getX(), nearestunMined.getY()) === scope.getHeightLevel(nearestunMined.getX() - 9 + x, nearestunMined.getY() + randomc + y)){
-                                if(scope.positionIsPathable(nearestunMined.getX() - 9 + x, nearestunMined.getY() + randomc + y)){
-                                    scope.order("Build Castle", miningWorkers, {x: nearestunMined.getX() - 9, y: nearestunMined.getY() + randomc});
-                                }
-                            }
-                        }
-                    }
-                }else if(randomb === 2){
-                    for(let x=-4; x<=4; ++x){
-                        for(let y=-4; y<=4; ++y){
-                            if(scope.getHeightLevel(nearestunMined.getX(), nearestunMined.getY()) === scope.getHeightLevel(nearestunMined.getX() + 8+x, nearestunMined.getY() + randomc+y)){
-                                if(scope.positionIsPathable(nearestunMined.getX() + 8 + x, nearestunMined.getY() + randomc + y)){
-                                    scope.order("Build Castle", miningWorkers, {x: nearestunMined.getX() + 8, y: nearestunMined.getY() + randomc});
-                                }
-                            }
-                        }
-                    }
-                }else if(randomb === 3){
-                    for(let x=-4; x<=4; ++x){
-                        for(let y=-4; y<=4; ++y){
-                            if(scope.getHeightLevel(nearestunMined.getX(), nearestunMined.getY()) === scope.getHeightLevel(nearestunMined.getX() + randomc+x, nearestunMined.getY() + 8+y)){
-                                if(scope.positionIsPathable(nearestunMined.getX() + randomc + x, nearestunMined.getY() + 8 + y)){
-                                    scope.order("Build Castle", miningWorkers, {x: nearestunMined.getX() + randomc, y: nearestunMined.getY() + 8});
-                                }
-                            }
-                        }
-                    }
-                }else if(randomb === 4){
-                    for(let x=-4; x<=4; ++x){
-                        for(let y=-4; y<=4; ++y){
-                            if(scope.getHeightLevel(nearestunMined.getX(), nearestunMined.getY()) === scope.getHeightLevel(nearestunMined.getX() + randomc+x, nearestunMined.getY() - 10+y)){
-                                if(scope.positionIsPathable(nearestunMined.getX() + randomc + x, nearestunMined.getY() - 10 + y)){
-                                    scope.order("Build Castle", miningWorkers, {x: nearestunMined.getX() + randomc, y: nearestunMined.getY() - 10});
-                                }
-                            }
-                        }
-                    }
+                var castleSpot = castleSpotFor(nearestunMined);
+                if(castleSpot){
+                    scope.order("Build Castle", miningWorkers, castleSpot);
                 }
             }else if(Castles.length > 2 || !nearestunMined){
                 if(Forges.length <= 1){
@@ -276,46 +246,9 @@ for(var l = 0; l < Castles.length; l++){
         }
         if(gold > 350){
             if(Castles.length < 3 && nearestunMined){
-                if(randomb === 1){
-                    for(let x=-4; x<=4; ++x){
-                        for(let y=-4; y<=4; ++y){
-                            if(scope.getHeightLevel(nearestunMined.getX(), nearestunMined.getY()) === scope.getHeightLevel(nearestunMined.getX() - 9 + x, nearestunMined.getY() + randomc + y)){
-                                if(scope.positionIsPathable(nearestunMined.getX() - 9 + x, nearestunMined.getY() + randomc + y)){
-                                    scope.order("Build Castle", miningWorkers, {x: nearestunMined.getX() - 9, y: nearestunMined.getY() + randomc});
-                                }
-                            }
-                        }
-                    }
-                }else if(randomb === 2){
-                    for(let x=-4; x<=4; ++x){
-                        for(let y=-4; y<=4; ++y){
-                            if(scope.getHeightLevel(nearestunMined.getX(), nearestunMined.getY()) === scope.getHeightLevel(nearestunMined.getX() + 8+x, nearestunMined.getY() + randomc+y)){
-                                if(scope.positionIsPathable(nearestunMined.getX() + 8 + x, nearestunMined.getY() + randomc + y)){
-                                    scope.order("Build Castle", miningWorkers, {x: nearestunMined.getX() + 8, y: nearestunMined.getY() + randomc});
-                                }
-                            }
-                        }
-                    }
-                }else if(randomb === 3){
-                    for(let x=-4; x<=4; ++x){
-                        for(let y=-4; y<=4; ++y){
-                            if(scope.getHeightLevel(nearestunMined.getX(), nearestunMined.getY()) === scope.getHeightLevel(nearestunMined.getX() + randomc+x, nearestunMined.getY() + 8+y)){
-                                if(scope.positionIsPathable(nearestunMined.getX() + randomc + x, nearestunMined.getY() + 8 + y)){
-                                    scope.order("Build Castle", miningWorkers, {x: nearestunMined.getX() + randomc, y: nearestunMined.getY() + 8});
-                                }
-                            }
-                        }
-                    }
-                }else if(randomb === 4){
-                    for(let x=-4; x<=4; ++x){
-                        for(let y=-4; y<=4; ++y){
-                            if(scope.getHeightLevel(nearestunMined.getX(), nearestunMined.getY()) === scope.getHeightLevel(nearestunMined.getX() + randomc+x, nearestunMined.getY() - 10+y)){
-                                if(scope.positionIsPathable(nearestunMined.getX() + randomc + x, nearestunMined.getY() - 10 + y)){
-                                    scope.order("Build Castle", miningWorkers, {x: nearestunMined.getX() + randomc, y: nearestunMined.getY() - 10});
-                                }
-                            }
-                        }
-                    }
+                var castleSpot = castleSpotFor(nearestunMined);
+                if(castleSpot){
+                    scope.order("Build Castle", miningWorkers, castleSpot);
                 }
             }else if(Castles.length > 2 || !nearestunMined){
                 if(Labs.length <= 1){

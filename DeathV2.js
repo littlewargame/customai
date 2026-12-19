@@ -329,16 +329,6 @@ if (builder && gold >= houseCost && needHouse && now - S.housePending > 10) {
 }
 
 // --- expansion: a castle at the nearest free goldmine on my side, early and again as mines run low
-// a walkable tile beside the goldmine, and whether a castle at (x, y) is a short walk from it
-var shortWalkToMine = function(mine, x, y, r) {
-  var sides = [[3, 0], [-3, 0], [0, 3], [0, -3], [3, 3], [-3, -3], [3, -3], [-3, 3]];
-  for (var k = 0; k < sides.length; k++) {
-    var sx = Math.round(mine.getX() + sides[k][0]), sy = Math.round(mine.getY() + sides[k][1]);
-    if (!scope.positionIsPathable(sx, sy)) { continue; }
-    if (scope.getGroundDistance(x, y, sx, sy) <= r + 8) { return true; }
-  }
-  return false;
-};
 var freeMine = null;
 if (home && builder) {
   var fd = 1e9;
@@ -371,15 +361,9 @@ wantCastles += lowMines;
 // the first expansion comes early; later ones only with the barracks built and an army to hold them
 var safeToExpand = !threatAt && !proxies.length && enemyArmyKnown <= P && (castles.length < 2 || (!raxBehind && P >= Math.min(30, enemyArmyKnown)));
 if (freeMine && builder && safeToExpand && castles.length < wantCastles && castlesBuilding === 0 && now - S.castlePending > 30 && gold >= castleCost) {
-  var cs = null;
-  for (var r = 5; r <= 13 && !cs; r += 1) {
-    for (var a = 0; a < 24 && !cs; a++) {
-      var ang = a * Math.PI / 12;
-      var x = Math.round(freeMine.getX() + Math.cos(ang) * r), y = Math.round(freeMine.getY() + Math.sin(ang) * r);
-      // the castle must sit on the goldmine's own ground, a short walk from it, or its workers walk around a cliff
-      if (scope.canBuildAt(x, y, 'castle') && scope.isReachable(builder.getX(), builder.getY(), x, y) && shortWalkToMine(freeMine, x, y, r)) { cs = {x: x, y: y}; }
-    }
-  }
+  // the spot with the shortest walk to the goldmine
+  var gs = scope.getClosestBuildSpot('castle', freeMine);
+  var cs = gs && scope.isReachable(builder.getX(), builder.getY(), gs.x, gs.y) ? {x: gs.x, y: gs.y} : null;
   // no castle fits beside this goldmine (or none my workers can reach): try the next one
   if (!cs) { S['noSpot' + freeMine.getUnitID()] = now; }
   if (cs) {

@@ -17,7 +17,6 @@ for(var k = 0; k < allPlayers.length; ++k){
         eteams.push(allPlayers[k]); // Adds enemy numbers to eteam
     }
 }
-randomb = scope.getRandomNumber(1,4);
 var randomc = scope.getRandomNumber(-6,5);
 var randomNumber = 12;
 var randomUnit = scope.getRandomNumber(1, 3);
@@ -58,31 +57,13 @@ for(var k = 0; k < idleWorkers.length; k++){
 usingMine.push(nearestMine);
 scope.order("Mine", idleWorkers, { unit: nearestMine });
 var mined = [];
-function findCastleSpot(Mine, randomb) {
-    for (let x = -1; x <= 2; x++) {
-        for (let y = -1; y <= 2; y++) {
-            let xOffset = (randomb == 1 || randomb == 2) ? (randomb == 1 ? -9.5 : 8): randomc + x;
-            let yOffset = (randomb == 3 || randomb == 4) ? (randomb == 3 ? -9.5 : 8): randomc + y;
-            if(scope.getHeightLevel(Mine.getX()-0.5, Mine.getY()-0.5) == scope.getHeightLevel(Mine.getX()-0.5 + xOffset, Mine.getY()-0.5 + yOffset)) {
-                let isAreaValid = true;
-                for (let i = 0; i < 4; i++) {
-                    for (let j = 0; j < 4; j++) {
-                        let checkX = Mine.getX()-0.5 + xOffset + i;
-                        let checkY = Mine.getY()-0.5 + yOffset + j;
-                        if (!scope.positionIsPathable(checkX, checkY) || scope.fieldIsRamp(checkX, checkY)){
-                            isAreaValid = false;
-                            break;
-                        }
-                    }
-                    if(!isAreaValid) break;
-                }
-                if (isAreaValid) {
-                    return { x: xOffset, y: yOffset };
-                }
-            }
-        }
+// The spot with the shortest walk to a goldmine, looked for again only once something blocks it
+function castleSpotFor(mine) {
+    var known = scope.castleSpot;
+    if (!known || known.mine !== mine.getUnitID() || !known.spot || !scope.canBuildAt(known.spot.x, known.spot.y, "castle")) {
+        known = scope.castleSpot = {mine: mine.getUnitID(), spot: scope.getClosestBuildSpot("castle", mine)};
     }
-    return null;
+    return known.spot && {x: known.spot.x, y: known.spot.y};
 }
 if(Castles.length < 2 && time > 240){
     saving = 1;
@@ -174,12 +155,10 @@ if(Castles.length >= 1){
             }
         }else if(saving == 1){
             if(gold > 350 && castleSpot == 0 && Castles.length < 2 || units.length > 6){
-                if(randomb >= 1 && randomb <= 4){
-                    let castlePosition = findCastleSpot(nearestunMined, randomb);
-                    if (castlePosition){
-                        castleSpot = 1;
-                        scope.order("Build Castle", workers, {x: nearestunMined.getX() + castlePosition.x,y: nearestunMined.getY() + castlePosition.y});
-                    }
+                let castlePosition = nearestunMined && castleSpotFor(nearestunMined);
+                if (castlePosition){
+                    castleSpot = 1;
+                    scope.order("Build Castle", workers, castlePosition);
                 }
             }
         }

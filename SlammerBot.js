@@ -143,14 +143,9 @@ if (home) {
 var armyHeld = army.length >= 6 && threats.length === 0 && intruders.length === 0;
 if (S.castleOrdered && castles.length < 2 && now - S.castlePending > 40) { S.castleOrdered = false; }
 if (freeMine && castles.length < 2 && !S.castleOrdered && builder && armyHeld && gold >= castleCost && now > 120) {
-  var cs = null;
-  for (var r = 6; r <= 12 && !cs; r += 1) {
-    for (var a = 0; a < 16 && !cs; a++) {
-      var ang = a * Math.PI / 8;
-      var x = Math.round(freeMine.getX() + Math.cos(ang) * r), y = Math.round(freeMine.getY() + Math.sin(ang) * r);
-      if (scope.canBuildAt(x, y, 'castle') && scope.isReachable(builder.getX(), builder.getY(), x, y)) { cs = {x: x, y: y}; }
-    }
-  }
+  // the spot with the shortest walk to the goldmine
+  var gs = scope.getClosestBuildSpot('castle', freeMine);
+  var cs = gs && scope.isReachable(builder.getX(), builder.getY(), gs.x, gs.y) ? {x: gs.x, y: gs.y} : null;
   if (cs) {
     scope.order('Build Castle', [builder], cs);
     scope.order('Mine', [builder], {unit: freeMine}, true);

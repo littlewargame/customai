@@ -1026,6 +1026,19 @@ function GetDist(obj1, obj2){
 		return H;
 		
 }
+//Builds a castle at the spot with the shortest walk to the goldmine
+function BuildCastle(mine){
+	var builder = SafeRandom(workers);
+	if (!mine || !builder || gold < scope.getTypeFieldValue("Castle","cost")*scope.frugal) return;
+	var order = builder.getCurrentOrderName();
+	if (order != "Stop" && order != "Mine") return; //Already building something
+	var spot = scope.getClosestBuildSpot("castle", mine);
+	if (spot){
+		scope.order("Stop", [builder]);
+		scope.order("Build Castle", [builder], {x: spot.x, y: spot.y});
+	}
+}
+
 //If the closest mine to the castle is farther than 9 units - build another castle nearby
 
 function newCastle(){
@@ -1057,11 +1070,11 @@ function newCastle(){
 		if(closeMineSel){
 			//If the computer found the next closest gold mine - build next to it
 			sel[0] = closeMineSel;
-			RandBuild("Castle","Build Castle", workers, 4, sel, 12, 9);
+			BuildCastle(sel[0]);
 		}
 		else{
 			//if there was no valid parent found, just build at a random goldmine
-			RandBuild("Castle","Build Castle", workers, 4, mines, 12, 9);
+			BuildCastle(SafeRandom(mines));
 		}
 	}
 }

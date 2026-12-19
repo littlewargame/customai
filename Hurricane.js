@@ -4525,17 +4525,10 @@ class Base {
         
         let castle = new RandBuild({building: "Castle", "centerX": centerX, "centerY": centerY});
         castle.buildWorkers = [scope.castleBuildingWorker];
-        castle.pad = 0;
-        castle.minDisFromCenter = 8;
-        castle.buildRad = 12;
-        castle.preferredBuildRad = 10.5;
-        castle.tryTheseFirst = [[6.5, -2], [-10.5, -2], [-2, 7], [-3, -10.5]];
-        //castle.tryTheseFirst = [[7.5, -1], [-10.5, -1], [-1.5, 7], [-2, -11]];
-        //castle.tryTheseFirst = [[4.5, 0], [-8.5, 0], [0, 5], [0, -8.5]];
-        castle.heightComparison = scope.getHeightLevel(this.nearestMine.getX(), this.nearestMine.getY());
-        let loc = castle.findSuitableSpot();
+        //The spot with the shortest walk to the goldmine
+        let loc = scope.getClosestBuildSpot("castle", this.nearestMine);
         if(loc != null){
-            castle.buildAt(loc);
+            castle.buildAt({x: loc.x, y: loc.y});
             let garrisonUnits = scope.garrison.unitArr;
             if(garrisonUnits.length > 0){
                 scope.order("AMove", [garrisonUnits[0]], {x: centerX + 2, y: centerY + 4});

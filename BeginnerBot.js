@@ -39,6 +39,38 @@ var Guilds = scope.getBuildings({type: "Mages Guild", player: me});
 var Towers = scope.getBuildings({type: "Watchtower", player: me});
 var Rax = scope.getBuildings({type: "Barracks", player: me});
 var Mines = scope.getBuildings({type: "Goldmine"});
+var memory = scope.beginnerBot = scope.beginnerBot || {lastTick: null, rest: {}, raided: false, baseGone: {}};
+// Each Barracks rests after training for as long as it trained, so the army grows half as fast
+var tick = Math.round(scope.getCurrentGameTimeInSec() * 20);
+var ticksPassed = memory.lastTick == null ? 0 : tick - memory.lastTick;
+memory.lastTick = tick;
+var longestRest = 70 * 20; // two Mages, so a Barracks stuck at the supply cap doesn't rest for ever
+for(var r = 0; r < Rax.length; r++){
+    var raxId = Rax[r].getUnitID();
+    var owed = memory.rest[raxId] || 0;
+    memory.rest[raxId] = Rax[r].getUnitTypeNameInProductionQueAt(1) ? Math.min(owed + ticksPassed, longestRest) : Math.max(owed - ticksPassed, 0);
+}
+// The base to attack: the closest living enemy's start, until it is seen to be gone
+var myStart = scope.getStartLocationForPlayerNumber(me);
+var enemyBuildings = scope.getBuildings({enemyOf: me}).filter(b => !b.isNeutral());
+var near = (a, spot, tiles) => (a.getX() - spot.x) * (a.getX() - spot.x) + (a.getY() - spot.y) * (a.getY() - spot.y) < tiles * tiles;
+var enemyBase = null;
+var enemyBaseDist = Infinity;
+for(var e = 0; e < eteams.length; e++){
+    var start = scope.playerIsAlive(eteams[e]) && scope.getStartLocationForPlayerNumber(eteams[e]);
+    if(!start || memory.baseGone[eteams[e]]){
+        continue;
+    }
+    if(units.some(u => near(u, start, 6)) && !enemyBuildings.some(b => near(b, start, 10))){
+        memory.baseGone[eteams[e]] = true;
+        continue;
+    }
+    var startDist = myStart ? (start.x - myStart.x) * (start.x - myStart.x) + (start.y - myStart.y) * (start.y - myStart.y) : 0;
+    if(startDist < enemyBaseDist){
+        enemyBase = start;
+        enemyBaseDist = startDist;
+    }
+}
 var usingMine = [];
 var unusedMines = [];
 var castleSpot = 0;
@@ -137,7 +169,7 @@ if(Castles.length >= 1){
             for(var r = 0; r < Rax.length; r++){
                 if(supplyDiff > 2){
                     if(gold >= 100){
-                        if(!Rax[r].getUnitTypeNameInProductionQueAt(1)){
+                        if(!Rax[r].getUnitTypeNameInProductionQueAt(1) && !memory.rest[Rax[r].getUnitID()]){
                             if(randomUnit === 1){
                                 scope.order("Train Soldier", [Rax[r]]);
                             }else if(randomUnit === 2){
@@ -172,11 +204,19 @@ for(var i = 0; i < Mines.length; i++){
 }
 mined = mined.filter(mine => !usingMine.includes(mine));
 
+// At 5 minutes its two oldest units attack alone, which a new player's workers can beat
+if(time >= 300 && time < 540 && !memory.raided && enemyBase && units.length >= 2){
+    var raiders = units.slice().sort((a, b) => a.getUnitID() - b.getUnitID()).slice(0, 2);
+    scope.order("AMove", raiders, enemyBase);
+    memory.raided = true;
+}
 if(time >= 540){
     if(enemyUnits.length > 0){
         scope.order("AMove", units, scope.getCenterOfUnits[enemyUnits]);
     }else if(enemyUnits.length < 1){
-        if(mined.length > 0){
+        if(enemyBase){
+            scope.order("AMove", iunits, enemyBase);
+        }else if(mined.length > 0){
             var randomIndex = scope.getRandomNumber(0, mined.length - 1);
             var randomMine = mined[randomIndex];
             scope.order("AMove", iunits, {x: randomMine.getX() + randomc, y: randomMine.getY() + randomc});

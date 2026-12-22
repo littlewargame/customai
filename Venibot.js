@@ -893,7 +893,7 @@ function towerCanHit(tower,building){
 function chooseOpening(scope, forced) {
   // Handle once before any opening can switch controllers or return early.
   if(scope.chatMessages?.some(m=>m.text.trim().toLowerCase()==='venibot version')){
-    const version='development build';
+    const version='v56 | PR opened 2026-12-22 UTC | cdebdbdc';
     scope.chatMsg('Venibot P'+scope.getMyPlayerNumber()+' '+version);
   }
   let pick=scope.venibotSelection;

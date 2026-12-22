@@ -2,22 +2,30 @@
     {
         "name": "Beginner Bot",
         "src": "BeginnerBot.js",
-        "creator": "DeathStroke"
+        "creator": "DeathStroke",
+        "quip": "I'm still learning too. Go easy on me!",
+        "portrait": "worker"
     },
     {
         "name": "Malfizars AI",
         "src": "BrutalDefault.js",
-        "creator": "BrutalityWarlord (Malfizar)"
+        "creator": "BrutalityWarlord (Malfizar)",
+        "quip": "Jack of all trades, master of nothing",
+        "portrait": "mage"
     },
     {
         "name": "Hurricane AI",
         "src": "Hurricane.js",
-        "creator": "Mr MeowMeow"
+        "creator": "Mr MeowMeow",
+        "quip": "Blink and you miss me. Whoosh!",
+        "portrait": "gyrocopter"
     },
     {
         "name": "Death AI",
         "src": "Death.js",
-        "creator": "DeathStroke"
+        "creator": "DeathStroke",
+        "quip": "Awoooo! Hear that? My wolves are coming.",
+        "portrait": "wolf"
     },
     {
         "name": "Campaign AI",
@@ -28,21 +36,29 @@
     {
         "name": "Ranger Bot",
         "src": "RangerBot.js",
-        "creator": "RTSBotDev"
+        "creator": "RTSBotDev",
+        "quip": "I'll keep my distance... and keep shooting.",
+        "portrait": "rifleman"
     },
     {
         "name": "Slammer Bot",
         "src": "SlammerBot.js",
-        "creator": "Aicy"
+        "creator": "Aicy",
+        "quip": "Barracks, barracks, barracks... CHARGE!",
+        "portrait": "soldier"
     },
     {
         "name": "Death V2",
         "src": "DeathV2.js",
-        "creator": "DeathStroke"
+        "creator": "DeathStroke",
+        "quip": "Back again, with bigger wolves.",
+        "portrait": "werewolf"
     },
     {
         "name": "Venibot",
         "src": "Venibot.js",
-        "creator": "veni"
+        "creator": "veni",
+        "quip": "Lets play a macro game",
+        "portrait": "knight"
     }
 ]

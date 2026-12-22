@@ -893,7 +893,7 @@ function towerCanHit(tower,building){
 function chooseOpening(scope, forced) {
   // Handle once before any opening can switch controllers or return early.
   if(scope.chatMessages?.some(m=>m.text.trim().toLowerCase()==='venibot version')){
-    const version='v56 | PR opened 2026-12-22 UTC | cdebdbdc';
+    const version='v56 | PR opened 2026-12-22 UTC | 614971aa';
     scope.chatMsg('Venibot P'+scope.getMyPlayerNumber()+' '+version);
   }
   let pick=scope.venibotSelection;
@@ -999,7 +999,7 @@ function greetOpponents(scope) {
     const label=name.replace(/[$~\r\n]/g,'').trim();
     if(label)names.push(label);
   }
-  scope.chatMsg(names.length?'gl hf, '+names.join(', '):'gl hf');
+  scope.chatMsg('Venibot: gl hf'+(names.length?', '+names.join(', '):''));
 }
 
 // A sighting at the natural can precede a dive into the main.

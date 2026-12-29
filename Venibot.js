@@ -942,7 +942,7 @@ function towerCanHit(tower,building){
 function chooseOpening(scope, forced) {
   // Handle once before any opening can switch controllers or return early.
   if(scope.chatMessages?.some(m=>m.text.trim().toLowerCase()==='venibot version')){
-    const version='v59 | PR opened 2026-12-28 UTC | 8fe49a6f';
+    const version='development build';
     scope.chatMsg('Venibot P'+scope.getMyPlayerNumber()+' '+version);
   }
   let pick=scope.venibotSelection;
@@ -4930,9 +4930,64 @@ function openingWorkerRush(){
   return !!workerRushCentre(local,threatened,orders);
 }
 
-// The starting Castle has one Worker guard. Every intruder gets a distinct
-// marker first, regardless of its order. Only then lend spare miners to a
-// fight. Tower foundations get their own crew from the remaining Workers.
+// Cache the closest ramp facing into the starting plateau. Ramp letters
+// specify the axis of travel. A side edge is not a second entrance.
+function mainGate(){
+  if(S.mainGate!==undefined)return S.mainGate;
+  const cx=Math.ceil(home.x),cy=Math.ceil(home.y),level=scope.getHeightLevel(cx,cy);
+  const xmax=Math.min(scope.getMapWidth()-2,cx+25),ymax=Math.min(scope.getMapHeight()-2,cy+25);
+  let best=null,gap=26;
+  for(let x=Math.max(2,cx-25);x<=xmax;x++){
+    for(let y=Math.max(2,cy-25);y<=ymax;y++){
+      if(!scope.fieldIsRamp(x,y))continue;
+      const horizontal=/^[EW]$/.test(scope.getHeightLevel(x,y));
+      for(const sign of [1,-1]){
+        const dx=horizontal?sign:0,dy=horizontal?0:sign;
+        if((cx-x)*dx+(cy-y)*dy<=0||scope.getHeightLevel(x+dx,y+dy)!==level)continue;
+        const q={x:x-.5,y:y-.5,dx,dy};
+        if(dist(q,home)<gap){best=q;gap=dist(q,home);}
+      }
+    }
+  }
+  return S.mainGate=best;
+}
+
+// A Worker can disappear on the last few low-ground tiles. Remember the
+// approach even without a sighting on the crest. Drop outward crossings.
+function observePassage(scouts){
+  // Opening switches rebuild S, but do not make the intruders disappear.
+  const tracks=scope.venibotSelection.passages || {};
+  if(!scouts.length&&!Object.keys(tracks).length)return [];
+  const gate=mainGate();
+  if(!gate)return [];
+  const depth=q=>(q.x-gate.x)*gate.dx+(q.y-gate.y)*gate.dy;
+  const seen=new Set();
+  for(const u of scouts){
+    const q=pos(u),key=id(u),last=tracks[key],inside=depth(q);
+    seen.add(key);
+    const leaving=last&&inside<0&&inside<depth(last.q)-.5;
+    const plateau=onMainPlateau(q);
+    if(inside < -5||dist(q,home)>28||leaving)delete tracks[key];
+    else if(last||dist(q,gate)<7||plateau){
+      tracks[key]={q,seen:now,worker:last?.worker,entered:last?.entered||plateau,
+        builder:last?.builder||['Build Watchtower','Repair'].includes(u.getCurrentOrderName())};
+    }
+  }
+  S.passages=scope.venibotSelection.passages=tracks;
+  for(const [key,last] of Object.entries(tracks)){
+    if(!last.entered&&now-last.seen>18)delete tracks[key];
+  }
+  return Object.keys(tracks).filter(k=>!seen.has(+k));
+}
+
+function onMainPlateau(q){
+  const gate=S.mainGate;
+  return gate && dist(q,home)<=23 && (q.x-gate.x)*gate.dx+(q.y-gate.y)*gate.dy>0 &&
+    scope.getHeightLevel(Math.ceil(q.x),Math.ceil(q.y))===scope.getHeightLevel(Math.ceil(home.x),Math.ceil(home.y));
+}
+
+// A visible lone scout needs no marker. Fighting Workers and builders
+// get distinct guards before spare miners reinforce a group fight.
 function guardMainWorkers(){
   const old=S.pursuit || {},next={},orders=[];
   delete S.pursuit;
@@ -4945,13 +5000,24 @@ function guardMainWorkers(){
   // Never chase a runner out of the main or through a completed tower.
   const guns=enemyBuildings.filter(b=>b.getTypeName()==='Watchtower'&&!b.isUnderConstruction());
   const safe=q=>!guns.some(g=>dist(pos(g),q)<g.getEffectiveValue('range')+g.getEffectiveValue('radius')+1);
-  const intruders=visibleWorkers.filter(u=>inside(u)&&safe(pos(u)));
+  const watch=now<180 && typed('Castle').length===1 && ['og','1rax','beast'].includes(scope.venibotSelection?.name);
+  const missing=watch?observePassage(visibleWorkers):[];
+  const quiet=u=>watch && S.mainGate && visibleWorkers.length===1 && ['Move','Mine','Stop'].includes(u.getCurrentOrderName()) && !old[id(u)]?.fought;
+  // Do not dispatch a miner into a military escort or remembered tower fire.
+  const escorted=q=>visible.some(e=>!e.building&&e.type!=='Worker'&&e.damage>0&&dist(e,q)<12);
+  const exposed=q=>escorted(q)||
+    Object.values(S.memory||{}).some(e=>e.type==='Watchtower'&&!e.lastPositionCleared&&dist(e,q)<9);
+  const builder=u=>watch&&S.passages?.[id(u)]?.builder&&onMainPlateau(pos(u))&&
+    !escorted(pos(u))&&!Object.values(S.memory||{}).some(e=>e.type==='Watchtower'&&e.completed&&dist(e,pos(u))<9);
+  const intruders=visibleWorkers.filter(u=>safe(pos(u))&&(inside(u)&&!quiet(u)||builder(u)));
   const handled=typed('Castle').length===1?seen:new Set(intruders.map(id));
-  if(!intruders.length && !Object.keys(old).length)return handled;
+  if(!missing.length && !intruders.length && !Object.keys(old).length)return handled;
 
   const local=workers.filter(w=>id(w)!==S.scoutId && !usedWorkers[id(w)] && inside(w));
-  const pool=local.filter(w=>!/^Build |^Repair$/.test(w.getCurrentOrderName()||'') &&
-    !Object.values(S.pending||{}).some(p=>p.worker===id(w)));
+  const spare=w=>w&&workers.includes(w)&&id(w)!==S.scoutId&&!usedWorkers[id(w)]&&
+    !/^Build |^Repair$/.test(w.getCurrentOrderName()||'') &&
+    !Object.values(S.pending||{}).some(p=>p.worker===id(w));
+  const pool=local.filter(spare);
   const available=w=>w&&!usedWorkers[id(w)]&&pool.includes(w);
   const fighting=e=>['Attack','AMove','Hold Position'].includes(e.getCurrentOrderName());
   // A cluster of approaching or fighting Workers needs help. Stationary
@@ -4972,8 +5038,8 @@ function guardMainWorkers(){
       delete S.repairs[w.getValue('targetUnit')?.id];
     }
   }
-  function nearest(target){
-    return pool.filter(available).sort((a,b)=>dist(pos(a),pos(target))-dist(pos(b),pos(target))||byId(a,b))[0];
+  function nearestPoint(q,exclude){
+    return pool.filter(w=>available(w)&&id(w)!==exclude).sort((a,b)=>dist(pos(a),q)-dist(pos(b),q)||byId(a,b))[0];
   }
   function assign(w,e,extra){
     const wid=id(w),key=id(e);
@@ -5001,12 +5067,12 @@ function guardMainWorkers(){
   }
   // Keep live pairs first so a new arrival cannot steal another guard.
   for(const e of intruders){
-    const w=byID[old[id(e)]?.worker];
-    if(available(w))assign(w,e,false);
+    const w=byID[old[id(e)]?.worker??S.passages?.[id(e)]?.worker];
+    if(available(w)||builder(e)&&spare(w))assign(w,e,false);
   }
   for(const e of intruders){
     if(next[id(e)])continue;
-    const w=nearest(e);
+    const w=nearestPoint(pos(e));
     if(w)assign(w,e,false);
   }
   // Reinforce concentrated contact. If the attackers briefly switch to Move
@@ -5016,7 +5082,7 @@ function guardMainWorkers(){
   fighters.sort((a,b)=>a.getCurrentHP()-b.getCurrentHP()||byId(a,b));
   for(const e of fighters.slice(0,help)){
     if(!next[id(e)])continue;
-    const w=(old[id(e)]?.helpers||[]).map(uid=>byID[uid]).find(available)||nearest(e);
+    const w=(old[id(e)]?.helpers||[]).map(uid=>byID[uid]).find(available)||nearestPoint(pos(e));
     if(w)assign(w,e,true);
   }
 
@@ -5045,6 +5111,56 @@ function guardMainWorkers(){
     usedWorkers[last.worker]=true;
     next[key]=last;
     if(w.getCurrentOrderName()!=='Move'||now-last.seen<=1||arrived)orders.push({name:'Move',worker:w,target:last.q});
+  }
+  // Keep a searcher beyond the combat recruitment radius. Acquire new
+  // searchers from miners only. Preserve existing pairs before filling gaps.
+  const assigned=key=>spare(byID[S.passages[key].worker]);
+  const destinations=[];
+  missing.sort((a,b)=>Number(!!assigned(b))-Number(!!assigned(a)));
+  for(const key of missing){
+    const last=S.passages[key],gate=S.mainGate;
+    const q=last.q;
+    if(next[key]||!safe(q)||exposed(q)||last.seen<=old[key]?.fought)continue;
+    const w=assigned(key)?byID[last.worker]:null;
+    // Keep the staged Barracks builder watching for a second crossing.
+    const sentry=S.rampSentry;
+    const guard=w||nearestPoint(q,sentry&&now-sentry.since<=3?sentry.worker:undefined);
+    if(!guard)continue;
+    // Search inward from the ramp. Beyond the entrance, inspect the
+    // actual last sighting instead of projecting past a stationary builder.
+    let update=!last.search||!w;
+    if(!last.search){
+      const step=dist(q,gate)>7?0:Math.max(0,Math.min(12,dist(q,home)-6));
+      last.search={x:q.x+gate.dx*step,y:q.y+gate.dy*step};
+      if(destinations.some(p=>dist(p,last.search)<6))last.search=q;
+    }
+    if(dist(pos(guard),last.search)<2||destinations.some(p=>dist(p,last.search)<5)){
+      // A prediction is not a clearance. Sweep remaining pockets on
+      // our plateau, starting near the last confirmed sighting.
+      if(!last.checked)last.checked=[];
+      last.checked.push(last.search);
+      let best,score=Infinity;
+      for(let dx=-20;dx<=20;dx+=4)for(let dy=-20;dy<=20;dy+=4){
+        const x=Math.round(home.x)+dx,y=Math.round(home.y)+dy,p={x,y};
+        if(x<1||y<1||x>=scope.getMapWidth()||y>=scope.getMapHeight()||
+          !onMainPlateau(p)||scope.canSeeField(x,y)||
+          last.checked.some(c=>dist(c,p)<6)||destinations.some(c=>dist(c,p)<7))continue;
+        const value=dist(q,p)+dist(pos(guard),p)*.5;
+        if(value>=score||!safe(p)||exposed(p)||!scope.positionIsPathable(x,y)||
+           !scope.isReachable(Math.ceil(guard.getX()),Math.ceil(guard.getY()),x,y))continue;
+        best=p;score=value;
+      }
+      if(!best){delete S.passages[key];continue;}
+      last.search=best;
+      update=true;
+    }
+    const target=last.search;
+    if(!safe(target)||exposed(target)||exposed(pos(guard)))continue;
+    destinations.push(target);
+    last.worker=id(guard);
+    usedWorkers[id(guard)]=true;
+    delete S.orders[id(guard)];
+    if(update||guard.getCurrentOrderName()!=='Move')orders.push({name:'Move',worker:guard,target});
   }
   if(Object.keys(next).length)S.pursuit=next;
   if(orders.length)scope.traceVenibot?.('intercept',orders.map(item=>id(item.worker)).join(','));
@@ -13694,7 +13810,8 @@ function interruptTowers(available,sites,archerSite){
     .sort((a,b)=>dist(a,home)-dist(b,home)||a.id-b.id);
   for(const site of pending){
     const key=site.id,tower=foundations.get(key);
-    if(key===archerSite||dist(site,home)>16||visible.some(e=>!e.building&&e.damage>0&&e.type!=='Worker'&&dist(e,site)<10)||sites.some(e=>(firing[e.id]||e.completed)&&dist(e,site)<e.range+e.radius+2)){
+    const local=dist(site,home)<=16||now<180&&onMainPlateau(site);
+    if(key===archerSite||!local||visible.some(e=>!e.building&&e.damage>0&&e.type!=='Worker'&&dist(e,site)<10)||sites.some(e=>(firing[e.id]||e.completed)&&dist(e,site)<e.range+e.radius+2)){
       delete crews[key];
       continue;
     }
@@ -14803,6 +14920,30 @@ function shelteredByOpeningWall(p,wall) {
   const along=((p.x-house.x)*axis.x+(p.y-house.y)*axis.y)/(axis.x*axis.x+axis.y*axis.y||1);
   return along>=-.15 && along<=1.15 && side(wall.pocket)*side(p)>0;
 }
+// A Barracks cannot start until the House finishes. Stage its builder
+// during the last part of construction so the entrance is watched in time.
+function rampBarracks(){
+  if(!oneRax||workerRush||now>65||typed('Barracks').length||S.pending.Barracks)return null;
+  const house=typed('House')[0];
+  if(!house||house.getCurrentHP()<house.getEffectiveValue('hp')*.75)return null;
+  const gate=mainGate();
+  if(!gate||dist(home,gate)<=11||dist(home,gate)>19)return null;
+  // Keep watching through a scout crossing. Worker rushes are handled above.
+  const x=Math.round(gate.x+7*gate.dx-1),y=Math.round(gate.y+7*gate.dy-1);
+  if(x<2||y<2||x+3>=mapIntel.width||y+3>=mapIntel.height||crowdsRamp(x,y,3)||
+     memory.some(e=>e.damage>0&&e.type!=='Worker'&&dist(e,{x,y})<10))return null;
+  const w=builderNear({x,y},false);
+  if(!w||!scope.isReachable(Math.ceil(w.getX()),Math.ceil(w.getY()),x,y))return null;
+  if(!scope.canSeeField(x,y)||!scope.canSeeField(x+2,y+2)||!done('House').length||budget<cost('Barracks')){
+    usedWorkers[id(w)]=true;
+    S.rampSentry={worker:id(w),since:now};
+    move(w,{x:x+1-2*gate.dx,y:y+1-2*gate.dy});
+    return null;
+  }
+  if(scope.canBuildAt(x,y,'barracks')&&keepsPassage({x,y},'barracks'))return {x,y,worker:w};
+  return null;
+}
+const rampSite=rampBarracks();
 function placement(type,base) {
   const size = scope.getTypeFieldValue(type.toLowerCase().replaceAll(' ',''),'size') || 3;
   const rushBuilding=workerRush && (type==='House' || type==='Barracks');
@@ -14810,6 +14951,7 @@ function placement(type,base) {
     const mine=bases.find(b=>b.id===S.startingCastleId)?.mine;
     base=mine?{x:(home.x+mine.getX())/2,y:(home.y+mine.getY())/2}:home;
   }
+  if(type==='Barracks'&&rampSite&&!usedWorkers[id(rampSite.worker)])return rampSite;
   if(!rushBuilding && openingPlan && !openingPlan.completed[type] &&
      (type!=='Castle' || (independentNatural && expansionMission.mine===openingPlan.mine))){
     const planned=type==='Castle'?openingPlan.castle:openingPlan.wall?.[type];
@@ -19621,9 +19763,64 @@ function openingWorkerRush(){
   return !!workerRushCentre(local,threatened,orders);
 }
 
-// The starting Castle has one Worker guard. Every intruder gets a distinct
-// marker first, regardless of its order. Only then lend spare miners to a
-// fight. Tower foundations get their own crew from the remaining Workers.
+// Cache the closest ramp facing into the starting plateau. Ramp letters
+// specify the axis of travel. A side edge is not a second entrance.
+function mainGate(){
+  if(S.mainGate!==undefined)return S.mainGate;
+  const cx=Math.ceil(home.x),cy=Math.ceil(home.y),level=scope.getHeightLevel(cx,cy);
+  const xmax=Math.min(scope.getMapWidth()-2,cx+25),ymax=Math.min(scope.getMapHeight()-2,cy+25);
+  let best=null,gap=26;
+  for(let x=Math.max(2,cx-25);x<=xmax;x++){
+    for(let y=Math.max(2,cy-25);y<=ymax;y++){
+      if(!scope.fieldIsRamp(x,y))continue;
+      const horizontal=/^[EW]$/.test(scope.getHeightLevel(x,y));
+      for(const sign of [1,-1]){
+        const dx=horizontal?sign:0,dy=horizontal?0:sign;
+        if((cx-x)*dx+(cy-y)*dy<=0||scope.getHeightLevel(x+dx,y+dy)!==level)continue;
+        const q={x:x-.5,y:y-.5,dx,dy};
+        if(dist(q,home)<gap){best=q;gap=dist(q,home);}
+      }
+    }
+  }
+  return S.mainGate=best;
+}
+
+// A Worker can disappear on the last few low-ground tiles. Remember the
+// approach even without a sighting on the crest. Drop outward crossings.
+function observePassage(scouts){
+  // Opening switches rebuild S, but do not make the intruders disappear.
+  const tracks=scope.venibotSelection.passages || {};
+  if(!scouts.length&&!Object.keys(tracks).length)return [];
+  const gate=mainGate();
+  if(!gate)return [];
+  const depth=q=>(q.x-gate.x)*gate.dx+(q.y-gate.y)*gate.dy;
+  const seen=new Set();
+  for(const u of scouts){
+    const q=pos(u),key=id(u),last=tracks[key],inside=depth(q);
+    seen.add(key);
+    const leaving=last&&inside<0&&inside<depth(last.q)-.5;
+    const plateau=onMainPlateau(q);
+    if(inside < -5||dist(q,home)>28||leaving)delete tracks[key];
+    else if(last||dist(q,gate)<7||plateau){
+      tracks[key]={q,seen:now,worker:last?.worker,entered:last?.entered||plateau,
+        builder:last?.builder||['Build Watchtower','Repair'].includes(u.getCurrentOrderName())};
+    }
+  }
+  S.passages=scope.venibotSelection.passages=tracks;
+  for(const [key,last] of Object.entries(tracks)){
+    if(!last.entered&&now-last.seen>18)delete tracks[key];
+  }
+  return Object.keys(tracks).filter(k=>!seen.has(+k));
+}
+
+function onMainPlateau(q){
+  const gate=S.mainGate;
+  return gate && dist(q,home)<=23 && (q.x-gate.x)*gate.dx+(q.y-gate.y)*gate.dy>0 &&
+    scope.getHeightLevel(Math.ceil(q.x),Math.ceil(q.y))===scope.getHeightLevel(Math.ceil(home.x),Math.ceil(home.y));
+}
+
+// A visible lone scout needs no marker. Fighting Workers and builders
+// get distinct guards before spare miners reinforce a group fight.
 function guardMainWorkers(){
   const old=S.pursuit || {},next={},orders=[];
   delete S.pursuit;
@@ -19636,13 +19833,24 @@ function guardMainWorkers(){
   // Never chase a runner out of the main or through a completed tower.
   const guns=enemyBuildings.filter(b=>b.getTypeName()==='Watchtower'&&!b.isUnderConstruction());
   const safe=q=>!guns.some(g=>dist(pos(g),q)<g.getEffectiveValue('range')+g.getEffectiveValue('radius')+1);
-  const intruders=visibleWorkers.filter(u=>inside(u)&&safe(pos(u)));
+  const watch=now<180 && typed('Castle').length===1 && ['og','1rax','beast'].includes(scope.venibotSelection?.name);
+  const missing=watch?observePassage(visibleWorkers):[];
+  const quiet=u=>watch && S.mainGate && visibleWorkers.length===1 && ['Move','Mine','Stop'].includes(u.getCurrentOrderName()) && !old[id(u)]?.fought;
+  // Do not dispatch a miner into a military escort or remembered tower fire.
+  const escorted=q=>visible.some(e=>!e.building&&e.type!=='Worker'&&e.damage>0&&dist(e,q)<12);
+  const exposed=q=>escorted(q)||
+    Object.values(S.memory||{}).some(e=>e.type==='Watchtower'&&!e.lastPositionCleared&&dist(e,q)<9);
+  const builder=u=>watch&&S.passages?.[id(u)]?.builder&&onMainPlateau(pos(u))&&
+    !escorted(pos(u))&&!Object.values(S.memory||{}).some(e=>e.type==='Watchtower'&&e.completed&&dist(e,pos(u))<9);
+  const intruders=visibleWorkers.filter(u=>safe(pos(u))&&(inside(u)&&!quiet(u)||builder(u)));
   const handled=typed('Castle').length===1?seen:new Set(intruders.map(id));
-  if(!intruders.length && !Object.keys(old).length)return handled;
+  if(!missing.length && !intruders.length && !Object.keys(old).length)return handled;
 
   const local=workers.filter(w=>id(w)!==S.scoutId && !usedWorkers[id(w)] && inside(w));
-  const pool=local.filter(w=>!/^Build |^Repair$/.test(w.getCurrentOrderName()||'') &&
-    !Object.values(S.pending||{}).some(p=>p.worker===id(w)));
+  const spare=w=>w&&workers.includes(w)&&id(w)!==S.scoutId&&!usedWorkers[id(w)]&&
+    !/^Build |^Repair$/.test(w.getCurrentOrderName()||'') &&
+    !Object.values(S.pending||{}).some(p=>p.worker===id(w));
+  const pool=local.filter(spare);
   const available=w=>w&&!usedWorkers[id(w)]&&pool.includes(w);
   const fighting=e=>['Attack','AMove','Hold Position'].includes(e.getCurrentOrderName());
   // A cluster of approaching or fighting Workers needs help. Stationary
@@ -19663,8 +19871,8 @@ function guardMainWorkers(){
       delete S.repairs[w.getValue('targetUnit')?.id];
     }
   }
-  function nearest(target){
-    return pool.filter(available).sort((a,b)=>dist(pos(a),pos(target))-dist(pos(b),pos(target))||byId(a,b))[0];
+  function nearestPoint(q,exclude){
+    return pool.filter(w=>available(w)&&id(w)!==exclude).sort((a,b)=>dist(pos(a),q)-dist(pos(b),q)||byId(a,b))[0];
   }
   function assign(w,e,extra){
     const wid=id(w),key=id(e);
@@ -19692,12 +19900,12 @@ function guardMainWorkers(){
   }
   // Keep live pairs first so a new arrival cannot steal another guard.
   for(const e of intruders){
-    const w=byID[old[id(e)]?.worker];
-    if(available(w))assign(w,e,false);
+    const w=byID[old[id(e)]?.worker??S.passages?.[id(e)]?.worker];
+    if(available(w)||builder(e)&&spare(w))assign(w,e,false);
   }
   for(const e of intruders){
     if(next[id(e)])continue;
-    const w=nearest(e);
+    const w=nearestPoint(pos(e));
     if(w)assign(w,e,false);
   }
   // Reinforce concentrated contact. If the attackers briefly switch to Move
@@ -19707,7 +19915,7 @@ function guardMainWorkers(){
   fighters.sort((a,b)=>a.getCurrentHP()-b.getCurrentHP()||byId(a,b));
   for(const e of fighters.slice(0,help)){
     if(!next[id(e)])continue;
-    const w=(old[id(e)]?.helpers||[]).map(uid=>byID[uid]).find(available)||nearest(e);
+    const w=(old[id(e)]?.helpers||[]).map(uid=>byID[uid]).find(available)||nearestPoint(pos(e));
     if(w)assign(w,e,true);
   }
 
@@ -19736,6 +19944,56 @@ function guardMainWorkers(){
     usedWorkers[last.worker]=true;
     next[key]=last;
     if(w.getCurrentOrderName()!=='Move'||now-last.seen<=1||arrived)orders.push({name:'Move',worker:w,target:last.q});
+  }
+  // Keep a searcher beyond the combat recruitment radius. Acquire new
+  // searchers from miners only. Preserve existing pairs before filling gaps.
+  const assigned=key=>spare(byID[S.passages[key].worker]);
+  const destinations=[];
+  missing.sort((a,b)=>Number(!!assigned(b))-Number(!!assigned(a)));
+  for(const key of missing){
+    const last=S.passages[key],gate=S.mainGate;
+    const q=last.q;
+    if(next[key]||!safe(q)||exposed(q)||last.seen<=old[key]?.fought)continue;
+    const w=assigned(key)?byID[last.worker]:null;
+    // Keep the staged Barracks builder watching for a second crossing.
+    const sentry=S.rampSentry;
+    const guard=w||nearestPoint(q,sentry&&now-sentry.since<=3?sentry.worker:undefined);
+    if(!guard)continue;
+    // Search inward from the ramp. Beyond the entrance, inspect the
+    // actual last sighting instead of projecting past a stationary builder.
+    let update=!last.search||!w;
+    if(!last.search){
+      const step=dist(q,gate)>7?0:Math.max(0,Math.min(12,dist(q,home)-6));
+      last.search={x:q.x+gate.dx*step,y:q.y+gate.dy*step};
+      if(destinations.some(p=>dist(p,last.search)<6))last.search=q;
+    }
+    if(dist(pos(guard),last.search)<2||destinations.some(p=>dist(p,last.search)<5)){
+      // A prediction is not a clearance. Sweep remaining pockets on
+      // our plateau, starting near the last confirmed sighting.
+      if(!last.checked)last.checked=[];
+      last.checked.push(last.search);
+      let best,score=Infinity;
+      for(let dx=-20;dx<=20;dx+=4)for(let dy=-20;dy<=20;dy+=4){
+        const x=Math.round(home.x)+dx,y=Math.round(home.y)+dy,p={x,y};
+        if(x<1||y<1||x>=scope.getMapWidth()||y>=scope.getMapHeight()||
+          !onMainPlateau(p)||scope.canSeeField(x,y)||
+          last.checked.some(c=>dist(c,p)<6)||destinations.some(c=>dist(c,p)<7))continue;
+        const value=dist(q,p)+dist(pos(guard),p)*.5;
+        if(value>=score||!safe(p)||exposed(p)||!scope.positionIsPathable(x,y)||
+           !scope.isReachable(Math.ceil(guard.getX()),Math.ceil(guard.getY()),x,y))continue;
+        best=p;score=value;
+      }
+      if(!best){delete S.passages[key];continue;}
+      last.search=best;
+      update=true;
+    }
+    const target=last.search;
+    if(!safe(target)||exposed(target)||exposed(pos(guard)))continue;
+    destinations.push(target);
+    last.worker=id(guard);
+    usedWorkers[id(guard)]=true;
+    delete S.orders[id(guard)];
+    if(update||guard.getCurrentOrderName()!=='Move')orders.push({name:'Move',worker:guard,target});
   }
   if(Object.keys(next).length)S.pursuit=next;
   if(orders.length)scope.traceVenibot?.('intercept',orders.map(item=>id(item.worker)).join(','));
@@ -27876,9 +28134,64 @@ function openingWorkerRush(){
   return !!workerRushCentre(local,threatened,orders);
 }
 
-// The starting Castle has one Worker guard. Every intruder gets a distinct
-// marker first, regardless of its order. Only then lend spare miners to a
-// fight. Tower foundations get their own crew from the remaining Workers.
+// Cache the closest ramp facing into the starting plateau. Ramp letters
+// specify the axis of travel. A side edge is not a second entrance.
+function mainGate(){
+  if(S.mainGate!==undefined)return S.mainGate;
+  const cx=Math.ceil(home.x),cy=Math.ceil(home.y),level=scope.getHeightLevel(cx,cy);
+  const xmax=Math.min(scope.getMapWidth()-2,cx+25),ymax=Math.min(scope.getMapHeight()-2,cy+25);
+  let best=null,gap=26;
+  for(let x=Math.max(2,cx-25);x<=xmax;x++){
+    for(let y=Math.max(2,cy-25);y<=ymax;y++){
+      if(!scope.fieldIsRamp(x,y))continue;
+      const horizontal=/^[EW]$/.test(scope.getHeightLevel(x,y));
+      for(const sign of [1,-1]){
+        const dx=horizontal?sign:0,dy=horizontal?0:sign;
+        if((cx-x)*dx+(cy-y)*dy<=0||scope.getHeightLevel(x+dx,y+dy)!==level)continue;
+        const q={x:x-.5,y:y-.5,dx,dy};
+        if(dist(q,home)<gap){best=q;gap=dist(q,home);}
+      }
+    }
+  }
+  return S.mainGate=best;
+}
+
+// A Worker can disappear on the last few low-ground tiles. Remember the
+// approach even without a sighting on the crest. Drop outward crossings.
+function observePassage(scouts){
+  // Opening switches rebuild S, but do not make the intruders disappear.
+  const tracks=scope.venibotSelection.passages || {};
+  if(!scouts.length&&!Object.keys(tracks).length)return [];
+  const gate=mainGate();
+  if(!gate)return [];
+  const depth=q=>(q.x-gate.x)*gate.dx+(q.y-gate.y)*gate.dy;
+  const seen=new Set();
+  for(const u of scouts){
+    const q=pos(u),key=id(u),last=tracks[key],inside=depth(q);
+    seen.add(key);
+    const leaving=last&&inside<0&&inside<depth(last.q)-.5;
+    const plateau=onMainPlateau(q);
+    if(inside < -5||dist(q,home)>28||leaving)delete tracks[key];
+    else if(last||dist(q,gate)<7||plateau){
+      tracks[key]={q,seen:now,worker:last?.worker,entered:last?.entered||plateau,
+        builder:last?.builder||['Build Watchtower','Repair'].includes(u.getCurrentOrderName())};
+    }
+  }
+  S.passages=scope.venibotSelection.passages=tracks;
+  for(const [key,last] of Object.entries(tracks)){
+    if(!last.entered&&now-last.seen>18)delete tracks[key];
+  }
+  return Object.keys(tracks).filter(k=>!seen.has(+k));
+}
+
+function onMainPlateau(q){
+  const gate=S.mainGate;
+  return gate && dist(q,home)<=23 && (q.x-gate.x)*gate.dx+(q.y-gate.y)*gate.dy>0 &&
+    scope.getHeightLevel(Math.ceil(q.x),Math.ceil(q.y))===scope.getHeightLevel(Math.ceil(home.x),Math.ceil(home.y));
+}
+
+// A visible lone scout needs no marker. Fighting Workers and builders
+// get distinct guards before spare miners reinforce a group fight.
 function guardMainWorkers(){
   const old=S.pursuit || {},next={},orders=[];
   delete S.pursuit;
@@ -27891,13 +28204,24 @@ function guardMainWorkers(){
   // Never chase a runner out of the main or through a completed tower.
   const guns=enemyBuildings.filter(b=>b.getTypeName()==='Watchtower'&&!b.isUnderConstruction());
   const safe=q=>!guns.some(g=>dist(pos(g),q)<g.getEffectiveValue('range')+g.getEffectiveValue('radius')+1);
-  const intruders=visibleWorkers.filter(u=>inside(u)&&safe(pos(u)));
+  const watch=now<180 && typed('Castle').length===1 && ['og','1rax','beast'].includes(scope.venibotSelection?.name);
+  const missing=watch?observePassage(visibleWorkers):[];
+  const quiet=u=>watch && S.mainGate && visibleWorkers.length===1 && ['Move','Mine','Stop'].includes(u.getCurrentOrderName()) && !old[id(u)]?.fought;
+  // Do not dispatch a miner into a military escort or remembered tower fire.
+  const escorted=q=>visible.some(e=>!e.building&&e.type!=='Worker'&&e.damage>0&&dist(e,q)<12);
+  const exposed=q=>escorted(q)||
+    Object.values(S.memory||{}).some(e=>e.type==='Watchtower'&&!e.lastPositionCleared&&dist(e,q)<9);
+  const builder=u=>watch&&S.passages?.[id(u)]?.builder&&onMainPlateau(pos(u))&&
+    !escorted(pos(u))&&!Object.values(S.memory||{}).some(e=>e.type==='Watchtower'&&e.completed&&dist(e,pos(u))<9);
+  const intruders=visibleWorkers.filter(u=>safe(pos(u))&&(inside(u)&&!quiet(u)||builder(u)));
   const handled=typed('Castle').length===1?seen:new Set(intruders.map(id));
-  if(!intruders.length && !Object.keys(old).length)return handled;
+  if(!missing.length && !intruders.length && !Object.keys(old).length)return handled;
 
   const local=workers.filter(w=>id(w)!==S.scoutId && !usedWorkers[id(w)] && inside(w));
-  const pool=local.filter(w=>!/^Build |^Repair$/.test(w.getCurrentOrderName()||'') &&
-    !Object.values(S.pending||{}).some(p=>p.worker===id(w)));
+  const spare=w=>w&&workers.includes(w)&&id(w)!==S.scoutId&&!usedWorkers[id(w)]&&
+    !/^Build |^Repair$/.test(w.getCurrentOrderName()||'') &&
+    !Object.values(S.pending||{}).some(p=>p.worker===id(w));
+  const pool=local.filter(spare);
   const available=w=>w&&!usedWorkers[id(w)]&&pool.includes(w);
   const fighting=e=>['Attack','AMove','Hold Position'].includes(e.getCurrentOrderName());
   // A cluster of approaching or fighting Workers needs help. Stationary
@@ -27918,8 +28242,8 @@ function guardMainWorkers(){
       delete S.repairs[w.getValue('targetUnit')?.id];
     }
   }
-  function nearest(target){
-    return pool.filter(available).sort((a,b)=>dist(pos(a),pos(target))-dist(pos(b),pos(target))||byId(a,b))[0];
+  function nearestPoint(q,exclude){
+    return pool.filter(w=>available(w)&&id(w)!==exclude).sort((a,b)=>dist(pos(a),q)-dist(pos(b),q)||byId(a,b))[0];
   }
   function assign(w,e,extra){
     const wid=id(w),key=id(e);
@@ -27947,12 +28271,12 @@ function guardMainWorkers(){
   }
   // Keep live pairs first so a new arrival cannot steal another guard.
   for(const e of intruders){
-    const w=byID[old[id(e)]?.worker];
-    if(available(w))assign(w,e,false);
+    const w=byID[old[id(e)]?.worker??S.passages?.[id(e)]?.worker];
+    if(available(w)||builder(e)&&spare(w))assign(w,e,false);
   }
   for(const e of intruders){
     if(next[id(e)])continue;
-    const w=nearest(e);
+    const w=nearestPoint(pos(e));
     if(w)assign(w,e,false);
   }
   // Reinforce concentrated contact. If the attackers briefly switch to Move
@@ -27962,7 +28286,7 @@ function guardMainWorkers(){
   fighters.sort((a,b)=>a.getCurrentHP()-b.getCurrentHP()||byId(a,b));
   for(const e of fighters.slice(0,help)){
     if(!next[id(e)])continue;
-    const w=(old[id(e)]?.helpers||[]).map(uid=>byID[uid]).find(available)||nearest(e);
+    const w=(old[id(e)]?.helpers||[]).map(uid=>byID[uid]).find(available)||nearestPoint(pos(e));
     if(w)assign(w,e,true);
   }
 
@@ -27991,6 +28315,56 @@ function guardMainWorkers(){
     usedWorkers[last.worker]=true;
     next[key]=last;
     if(w.getCurrentOrderName()!=='Move'||now-last.seen<=1||arrived)orders.push({name:'Move',worker:w,target:last.q});
+  }
+  // Keep a searcher beyond the combat recruitment radius. Acquire new
+  // searchers from miners only. Preserve existing pairs before filling gaps.
+  const assigned=key=>spare(byID[S.passages[key].worker]);
+  const destinations=[];
+  missing.sort((a,b)=>Number(!!assigned(b))-Number(!!assigned(a)));
+  for(const key of missing){
+    const last=S.passages[key],gate=S.mainGate;
+    const q=last.q;
+    if(next[key]||!safe(q)||exposed(q)||last.seen<=old[key]?.fought)continue;
+    const w=assigned(key)?byID[last.worker]:null;
+    // Keep the staged Barracks builder watching for a second crossing.
+    const sentry=S.rampSentry;
+    const guard=w||nearestPoint(q,sentry&&now-sentry.since<=3?sentry.worker:undefined);
+    if(!guard)continue;
+    // Search inward from the ramp. Beyond the entrance, inspect the
+    // actual last sighting instead of projecting past a stationary builder.
+    let update=!last.search||!w;
+    if(!last.search){
+      const step=dist(q,gate)>7?0:Math.max(0,Math.min(12,dist(q,home)-6));
+      last.search={x:q.x+gate.dx*step,y:q.y+gate.dy*step};
+      if(destinations.some(p=>dist(p,last.search)<6))last.search=q;
+    }
+    if(dist(pos(guard),last.search)<2||destinations.some(p=>dist(p,last.search)<5)){
+      // A prediction is not a clearance. Sweep remaining pockets on
+      // our plateau, starting near the last confirmed sighting.
+      if(!last.checked)last.checked=[];
+      last.checked.push(last.search);
+      let best,score=Infinity;
+      for(let dx=-20;dx<=20;dx+=4)for(let dy=-20;dy<=20;dy+=4){
+        const x=Math.round(home.x)+dx,y=Math.round(home.y)+dy,p={x,y};
+        if(x<1||y<1||x>=scope.getMapWidth()||y>=scope.getMapHeight()||
+          !onMainPlateau(p)||scope.canSeeField(x,y)||
+          last.checked.some(c=>dist(c,p)<6)||destinations.some(c=>dist(c,p)<7))continue;
+        const value=dist(q,p)+dist(pos(guard),p)*.5;
+        if(value>=score||!safe(p)||exposed(p)||!scope.positionIsPathable(x,y)||
+           !scope.isReachable(Math.ceil(guard.getX()),Math.ceil(guard.getY()),x,y))continue;
+        best=p;score=value;
+      }
+      if(!best){delete S.passages[key];continue;}
+      last.search=best;
+      update=true;
+    }
+    const target=last.search;
+    if(!safe(target)||exposed(target)||exposed(pos(guard)))continue;
+    destinations.push(target);
+    last.worker=id(guard);
+    usedWorkers[id(guard)]=true;
+    delete S.orders[id(guard)];
+    if(update||guard.getCurrentOrderName()!=='Move')orders.push({name:'Move',worker:guard,target});
   }
   if(Object.keys(next).length)S.pursuit=next;
   if(orders.length)scope.traceVenibot?.('intercept',orders.map(item=>id(item.worker)).join(','));

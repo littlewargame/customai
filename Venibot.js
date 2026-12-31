@@ -1031,7 +1031,7 @@ function towerCanHit(tower,building){
 function chooseOpening(scope, forced) {
   // Handle once before any opening can switch controllers or return early.
   if(scope.chatMessages?.some(m=>m.text.trim().toLowerCase()==='venibot version')){
-    const version='v61 | PR opened 2026-12-31 UTC | d3a64bf2';
+    const version='v61 | PR opened 2026-12-31 UTC | 20766017';
     scope.chatMsg('Venibot P'+scope.getMyPlayerNumber()+' '+version);
   }
   let pick=scope.venibotSelection;
@@ -11321,7 +11321,7 @@ function updateRaiderRead(read,now,home,starts,contacts,firstWolf,train){
   return read;
 }
 function readRaiderOpening(state){
-  if(enemyBuildings.some(b=>['fortress','workshop'].includes(b.getTypeId())))state.techSeen=now;
+  if(enemyBuildings.some(b=>b.getTypeId()==='fortress' || b.getTypeId()==='workshop' && !S.openingScout?.mobile))state.techSeen=now;
   const reports=state.reports || (state.reports = {});
   const train=scope.getTypeFieldValue('wolf','buildTime')/20;
   const firstWolf=40+scope.getTypeFieldValue('wolvesden','buildTime')/20+train;
@@ -11640,8 +11640,15 @@ function recordOneRaxIntent(options){
 function dragonShelterPlan(){
   const read=S.airEvidence||{},pick=scope.venibotSelection?.name;
   const fresh=(t,age)=>t!=null && now-t<age;
-  const live=visible.filter(e=>e.type==='Dragon');
-  const confirmed=live.length>0 || S.lairUntil>now || fresh(S.dragonsSeen,110);
+  // A Workshop justifies a sweep. Only production or aircraft justify
+  // diverting these openings into the protected battery plan.
+  const mobile=pick==='1rax'||pick==='beast';
+  const gyro=mobile && visible.some(e=>e.type==='Gyrocraft');
+  if(gyro)S.gyrosSeen=now;
+  const mill=mobile && (now<380 || S.dragonShelter?.mill) &&
+    (S.millUntil>now || gyro || fresh(S.gyrosSeen,110));
+  const live=visible.filter(e=>e.type==='Dragon' || mill && e.type==='Gyrocraft');
+  const confirmed=mill || live.length>0 || S.lairUntil>now || fresh(S.dragonsSeen,110);
   const scout=S.openingScout;
   // A Fortress is an inference. An actual second base, ground commitment
   // or different air tech defeats it. Never infer it from fog alone.
@@ -11664,7 +11671,7 @@ function dragonShelterPlan(){
   const towers=buildings.filter(b=>b.getTypeId()==='watchtower');
   const shops=buildings.filter(b=>b.getTypeId()==='advancedworkshop');
   const gun=own.find(u=>u.getTypeId()==='ballista');
-  const gunReady=airInventory(own,scope).ready>0;
+  const inventory=airInventory(own,scope),gunReady=inventory.ready>0;
   const queued=shops.find(b=>built(b)&&b.getUnitTypeNameInProductionQueAt(1)==='Ballista');
   const workshop=queued||shops.find(built)||shops[0];
   const sites=halls.map(b=>{
@@ -11699,7 +11706,8 @@ function dragonShelterPlan(){
   const phase=!gunReady&&!queued&&workshop&&built(workshop)?'gun':
     towerBase?'tower':!tower?'wait':
     !workshop?'shop':gunReady||queued?'hold':'wait';
-  const reason=live.length?'dragon':S.lairUntil>now?'lair':confirmed?'recent-dragon':'one-base-fortress';
+  if(mill)state.mill=true;
+  const reason=mill?(gyro?'gyrocraft':S.millUntil>now?'mill':'recent-gyrocraft'):live.length?'dragon':S.lairUntil>now?'lair':confirmed?'recent-dragon':'one-base-fortress';
   state.focus=best.b.id;state.phase=phase;state.reason=reason;
   state.next=towerBase?.id;state.protectedBase=cover?.b.id;
   let anchor=best.guard?pos(best.guard):best.mid;
@@ -11726,7 +11734,9 @@ function dragonShelterPlan(){
     const guard=front.guard && pos(front.guard);
     anchor=guard ? {x:(guard.x+front.mine.x)/2,y:(guard.y+front.mine.y)/2} : front.mid;
   }
-  return {active:true,reason,confirmed,screen,ore,underAttack,phase,focus:best.b,
+  const secondGun=mill && pick==='1rax' && halls.length>=2 && gunReady &&
+    inventory.ready<2 && !inventory.ships.length;
+  return {active:true,reason,confirmed,screen,ore,underAttack,phase,secondGun,focus:best.b,
     anchor,towerBase,protectedBase:cover?.b,
     workshop,tower,gun,gunReady};
 }
@@ -13644,7 +13654,7 @@ function flightDemand(){
     !e.lastPositionCleared && now-e.seen<=60).length;
   const capacity=preparingForAir();
   const proxy=S.airIntel?.proxy;
-  if(proxy?.suspect && proxy.tech)S.flightPrep=now;
+  if(proxy?.suspect && proxy.tech && !(proxy.tech==='workshop' && S.openingScout?.mobile))S.flightPrep=now;
   if(proxy?.confirmed)S.forwardProduction=now;
   if(!capacity && !count && !(now-S.flightPrep<100 || now-S.forwardProduction<150)){
     // Two operating lines can afford one flexible production route when scouts lose the read.
@@ -13881,7 +13891,9 @@ function airGuardRead(screen,producer,unit){
     !S.airEvidence.expanded && bases.length===1 &&
     army.some(u=>isAirScreen(u) && u.getEffectiveValue('range')<4) &&
     !army.some(u=>isAirScreen(u) && u.getEffectiveValue('range')>=4);
-  const airGuard=exposed || S.airIntel?.proxy?.suspect || S.airResponse && bases.length===1;
+  const proxy=S.airIntel?.proxy;
+  const scouting=proxy?.tech==='workshop' && S.openingScout?.mobile && !proxy.confirmed && !S.airResponse;
+  const airGuard=exposed || proxy?.suspect && !scouting || S.airResponse && bases.length===1;
   // Short-ranged screens cannot contest a Dragon across the mine.
   // Give them a fixed anchor while the scouts search for the Lair.
   // Longer-ranged screens can wait for confirmation against Fortress tech.
@@ -13989,7 +14001,7 @@ function shelterPurchase(plan){
   if(!plan.active)return;
   if(plan.phase==='tower')return 'Watchtower';
   if(plan.phase==='shop')return 'Advanced Workshop';
-  if(plan.phase==='gun')return 'Ballista';
+  if(plan.phase==='gun' || plan.secondGun)return 'Ballista';
   if(!plan.gunReady)return 'wait';
   if(plan.confirmed && !own.some(u=>u.getTypeId()==='airship') &&
     !typed('Advanced Workshop').some(b=>b.getUnitTypeNameInProductionQueAt(1)==='Airship'))return 'Airship';
@@ -14188,7 +14200,7 @@ function openingEvidence(report,contacts,start,home,now,dist){
   const production=report.production || (report.production = {});
   for(const e of contacts){
     const gap=dist(e,start);
-    if(['fortress','workshop','advancedworkshop'].includes(e.type))report.tech=now;
+    if(['fortress','workshop','advancedworkshop'].includes(e.type)){report.tech=now;report.techType=e.type;}
     if(e.type==='watchtower' && gap<18)report.tower=now;
     if(['wolvesden','barracks','workshop'].includes(e.type)){
       const forward=gap>22 && dist(e,home)<gap;
@@ -14218,7 +14230,7 @@ function openingEvidence(report,contacts,start,home,now,dist){
   const kind=rush?'proxy':heavy?'pressure':tech?'tech':tower?'hidden':expanded?'expanded':
     severe?'committed':warning || modest?'light':
     now-report.cut<30?'cut':'unknown';
-  return {kind,homeCount,forwardCount,deficit,modest,severe,tech,expanded};
+  return {kind,homeCount,forwardCount,deficit,modest,severe,tech,techType:report.techType,expanded};
 }
 
 function observeOpening(state){
@@ -14283,7 +14295,7 @@ function openingResponse(state,read,now,beast,escortedTower=false){
   const tower=hidden && (!escortedTower || read.severe) || committed || (beast && light && state.economy &&
     Object.values(state.economy).some(r=>now-r.mirror<40));
   return {kind,active,tower,hidden,committed,light,proxy,
-    workshop:!escortedTower && (hidden || committed) || read.tech,
+    workshop:!escortedTower && (hidden || committed) || read.tech && read.techType!=='workshop',
     production:proxy || light && !tower || kind==='pressure',
     search:hidden || light && !read.forwardCount && read.modest,
     screen:kind==='pressure',rescout:read.tech};
@@ -14313,7 +14325,15 @@ function mobileSurvey(group,lead,start){
       if(x>0 && y>0 && x<w && y<h && scope.positionIsPathable(x,y))lead.fields.push({x,y});
     }
   }
+  // A home Workshop explains the tech, but leaves the factory unlocated.
+  // Let the lead finish surveying while the other riders check the flanks.
+  if(!lead.reveal && !lead.end && !lead.expansion && now<270 && visible.some(e=>
+      e.type==='Workshop' && dist(e,start)<19))
+    lead.workshopAt ?? (lead.workshopAt=now);
+  const seekingMill=lead.workshopAt!=null && now-lead.workshopAt<115 &&
+    !lead.expansion && !S.airResponse && !(S.millUntil>now) && !S.is2Den;
   for(const e of visible){
+    if(seekingMill && (e.type==='Workshop'||e.type==='Gatling Gun') && dist(e,start)<19)continue;
     const producer=e.building && ['Barracks','Wolves Den','Workshop','Advanced Workshop','Mill','Dragons Lair'].includes(e.type);
     if(producer || !e.building && e.type!=='Worker' && e.damage>0){
       lead.reveal ?? (lead.reveal={type:e.type,time:now});
@@ -14365,7 +14385,7 @@ function mobileSurvey(group,lead,start){
     }
   }
   // A report cancels every outstanding route, including the other flank.
-  if(!lead.surveyed || lead.reveal || lead.end || !u){
+  if(lead.reveal || lead.expansion || (!seekingMill && (!lead.surveyed || lead.end || !u || lead.workshopAt!=null))){
     for(const job of Object.values(jobs))if(job.mobile)job.end ?? (job.end=now);
     return !lead.end && u || undefined;
   }
@@ -14390,6 +14410,7 @@ function mobileSurvey(group,lead,start){
     const uid=id(v),here=pos(v);
     let job=jobs[uid];
     if(job?.end)continue;
+    if(job && seekingMill)job.millSearch=true;
     if(job){
       const d=dist(here,job.check);
       if(d<job.best-1){job.best=d;job.progress=now;}
@@ -14411,9 +14432,9 @@ function mobileSurvey(group,lead,start){
     let check;
     const site=options.find(q=>(check=reachableFrom(v,q.x,q.y,true)));
     if(!site){if(job)job.end=now;continue;}
-    jobs[uid]={kind,id:uid,stage:'check',mobile:true,site,check,since:now,best:Infinity,progress:now};
+    jobs[uid]={kind,id:uid,stage:'check',mobile:true,millSearch:seekingMill,site,check,since:now,best:Infinity,progress:now};
   }
-  return u;
+  return !lead.end && u || undefined;
 }
 
 // The first survey hands off to the same unit for any unresolved opening.
@@ -14539,9 +14560,15 @@ function openingScoutStep(job,u,enemies,structures,tick,issue){
   }
   const here=pos(u);
   if(job.mobile && sweep){
-    const contact=structures.find(b=>['dragonslair','mill','barracks','wolvesden','workshop','advancedworkshop'].includes(b.getTypeId())) ||
-      enemies.find(e=>e.getTypeId()!=='worker' && e.getEffectiveValue('dmg')>0);
+    const explained=b=>job.millSearch && ['workshop','gatlinggun'].includes(b.getTypeId()) &&
+      dist(pos(b),S.openingScout.main)<24;
+    const contact=structures.find(b=>!explained(b)&&['dragonslair','mill','barracks','wolvesden','workshop','advancedworkshop'].includes(b.getTypeId())) ||
+      enemies.find(e=>!explained(e)&&e.getTypeId()!=='worker' && e.getEffectiveValue('dmg')>0);
     if(contact){
+      // A fast scout can leave vision between economy updates. Preserve
+      // the same evidence as observeAir before releasing both scouts.
+      if(contact.getTypeId()==='mill')S.millUntil=tick/20+90;
+      if(contact.getTypeId()==='gyrocraft')S.gyrosSeen=tick/20;
       S.openingScout.reveal ?? (S.openingScout.reveal={type:contact.getTypeName(),time:tick/20});
       for(const other of Object.values(S.forwardSearch))if(other.mobile)other.end ?? (other.end=tick/20);
       return false;
@@ -26323,8 +26350,15 @@ function updateMapSight(intel,scope,buildings,home,distance) {
 function dragonShelterPlan(){
   const read=S.airEvidence||{},pick=scope.venibotSelection?.name;
   const fresh=(t,age)=>t!=null && now-t<age;
-  const live=visible.filter(e=>e.type==='Dragon');
-  const confirmed=live.length>0 || S.lairUntil>now || fresh(S.dragonsSeen,110);
+  // A Workshop justifies a sweep. Only production or aircraft justify
+  // diverting these openings into the protected battery plan.
+  const mobile=pick==='1rax'||pick==='beast';
+  const gyro=mobile && visible.some(e=>e.type==='Gyrocraft');
+  if(gyro)S.gyrosSeen=now;
+  const mill=mobile && (now<380 || S.dragonShelter?.mill) &&
+    (S.millUntil>now || gyro || fresh(S.gyrosSeen,110));
+  const live=visible.filter(e=>e.type==='Dragon' || mill && e.type==='Gyrocraft');
+  const confirmed=mill || live.length>0 || S.lairUntil>now || fresh(S.dragonsSeen,110);
   const scout=S.openingScout;
   // A Fortress is an inference. An actual second base, ground commitment
   // or different air tech defeats it. Never infer it from fog alone.
@@ -26347,7 +26381,7 @@ function dragonShelterPlan(){
   const towers=buildings.filter(b=>b.getTypeId()==='watchtower');
   const shops=buildings.filter(b=>b.getTypeId()==='advancedworkshop');
   const gun=own.find(u=>u.getTypeId()==='ballista');
-  const gunReady=airInventory(own,scope).ready>0;
+  const inventory=airInventory(own,scope),gunReady=inventory.ready>0;
   const queued=shops.find(b=>built(b)&&b.getUnitTypeNameInProductionQueAt(1)==='Ballista');
   const workshop=queued||shops.find(built)||shops[0];
   const sites=halls.map(b=>{
@@ -26382,7 +26416,8 @@ function dragonShelterPlan(){
   const phase=!gunReady&&!queued&&workshop&&built(workshop)?'gun':
     towerBase?'tower':!tower?'wait':
     !workshop?'shop':gunReady||queued?'hold':'wait';
-  const reason=live.length?'dragon':S.lairUntil>now?'lair':confirmed?'recent-dragon':'one-base-fortress';
+  if(mill)state.mill=true;
+  const reason=mill?(gyro?'gyrocraft':S.millUntil>now?'mill':'recent-gyrocraft'):live.length?'dragon':S.lairUntil>now?'lair':confirmed?'recent-dragon':'one-base-fortress';
   state.focus=best.b.id;state.phase=phase;state.reason=reason;
   state.next=towerBase?.id;state.protectedBase=cover?.b.id;
   let anchor=best.guard?pos(best.guard):best.mid;
@@ -26409,7 +26444,9 @@ function dragonShelterPlan(){
     const guard=front.guard && pos(front.guard);
     anchor=guard ? {x:(guard.x+front.mine.x)/2,y:(guard.y+front.mine.y)/2} : front.mid;
   }
-  return {active:true,reason,confirmed,screen,ore,underAttack,phase,focus:best.b,
+  const secondGun=mill && pick==='1rax' && halls.length>=2 && gunReady &&
+    inventory.ready<2 && !inventory.ships.length;
+  return {active:true,reason,confirmed,screen,ore,underAttack,phase,secondGun,focus:best.b,
     anchor,towerBase,protectedBase:cover?.b,
     workshop,tower,gun,gunReady};
 }
@@ -28327,7 +28364,7 @@ function flightDemand(){
     !e.lastPositionCleared && now-e.seen<=60).length;
   const capacity=preparingForAir();
   const proxy=S.airIntel?.proxy;
-  if(proxy?.suspect && proxy.tech)S.flightPrep=now;
+  if(proxy?.suspect && proxy.tech && !(proxy.tech==='workshop' && S.openingScout?.mobile))S.flightPrep=now;
   if(proxy?.confirmed)S.forwardProduction=now;
   if(!capacity && !count && !(now-S.flightPrep<100 || now-S.forwardProduction<150)){
     // Two operating lines can afford one flexible production route when scouts lose the read.
@@ -28564,7 +28601,9 @@ function airGuardRead(screen,producer,unit){
     !S.airEvidence.expanded && bases.length===1 &&
     army.some(u=>isAirScreen(u) && u.getEffectiveValue('range')<4) &&
     !army.some(u=>isAirScreen(u) && u.getEffectiveValue('range')>=4);
-  const airGuard=exposed || S.airIntel?.proxy?.suspect || S.airResponse && bases.length===1;
+  const proxy=S.airIntel?.proxy;
+  const scouting=proxy?.tech==='workshop' && S.openingScout?.mobile && !proxy.confirmed && !S.airResponse;
+  const airGuard=exposed || proxy?.suspect && !scouting || S.airResponse && bases.length===1;
   // Short-ranged screens cannot contest a Dragon across the mine.
   // Give them a fixed anchor while the scouts search for the Lair.
   // Longer-ranged screens can wait for confirmation against Fortress tech.
@@ -28672,7 +28711,7 @@ function shelterPurchase(plan){
   if(!plan.active)return;
   if(plan.phase==='tower')return 'Watchtower';
   if(plan.phase==='shop')return 'Advanced Workshop';
-  if(plan.phase==='gun')return 'Ballista';
+  if(plan.phase==='gun' || plan.secondGun)return 'Ballista';
   if(!plan.gunReady)return 'wait';
   if(plan.confirmed && !own.some(u=>u.getTypeId()==='airship') &&
     !typed('Advanced Workshop').some(b=>b.getUnitTypeNameInProductionQueAt(1)==='Airship'))return 'Airship';
@@ -28904,7 +28943,7 @@ function updateRaiderRead(read,now,home,starts,contacts,firstWolf,train){
   return read;
 }
 function readRaiderOpening(state){
-  if(enemyBuildings.some(b=>['fortress','workshop'].includes(b.getTypeId())))state.techSeen=now;
+  if(enemyBuildings.some(b=>b.getTypeId()==='fortress' || b.getTypeId()==='workshop' && !S.openingScout?.mobile))state.techSeen=now;
   const reports=state.reports || (state.reports = {});
   const train=scope.getTypeFieldValue('wolf','buildTime')/20;
   const firstWolf=40+scope.getTypeFieldValue('wolvesden','buildTime')/20+train;
@@ -28978,7 +29017,7 @@ function openingEvidence(report,contacts,start,home,now,dist){
   const production=report.production || (report.production = {});
   for(const e of contacts){
     const gap=dist(e,start);
-    if(['fortress','workshop','advancedworkshop'].includes(e.type))report.tech=now;
+    if(['fortress','workshop','advancedworkshop'].includes(e.type)){report.tech=now;report.techType=e.type;}
     if(e.type==='watchtower' && gap<18)report.tower=now;
     if(['wolvesden','barracks','workshop'].includes(e.type)){
       const forward=gap>22 && dist(e,home)<gap;
@@ -29008,7 +29047,7 @@ function openingEvidence(report,contacts,start,home,now,dist){
   const kind=rush?'proxy':heavy?'pressure':tech?'tech':tower?'hidden':expanded?'expanded':
     severe?'committed':warning || modest?'light':
     now-report.cut<30?'cut':'unknown';
-  return {kind,homeCount,forwardCount,deficit,modest,severe,tech,expanded};
+  return {kind,homeCount,forwardCount,deficit,modest,severe,tech,techType:report.techType,expanded};
 }
 
 function observeOpening(state){
@@ -29073,7 +29112,7 @@ function openingResponse(state,read,now,beast,escortedTower=false){
   const tower=hidden && (!escortedTower || read.severe) || committed || (beast && light && state.economy &&
     Object.values(state.economy).some(r=>now-r.mirror<40));
   return {kind,active,tower,hidden,committed,light,proxy,
-    workshop:!escortedTower && (hidden || committed) || read.tech,
+    workshop:!escortedTower && (hidden || committed) || read.tech && read.techType!=='workshop',
     production:proxy || light && !tower || kind==='pressure',
     search:hidden || light && !read.forwardCount && read.modest,
     screen:kind==='pressure',rescout:read.tech};
@@ -29103,7 +29142,15 @@ function mobileSurvey(group,lead,start){
       if(x>0 && y>0 && x<w && y<h && scope.positionIsPathable(x,y))lead.fields.push({x,y});
     }
   }
+  // A home Workshop explains the tech, but leaves the factory unlocated.
+  // Let the lead finish surveying while the other riders check the flanks.
+  if(!lead.reveal && !lead.end && !lead.expansion && now<270 && visible.some(e=>
+      e.type==='Workshop' && dist(e,start)<19))
+    lead.workshopAt ?? (lead.workshopAt=now);
+  const seekingMill=lead.workshopAt!=null && now-lead.workshopAt<115 &&
+    !lead.expansion && !S.airResponse && !(S.millUntil>now) && !S.is2Den;
   for(const e of visible){
+    if(seekingMill && (e.type==='Workshop'||e.type==='Gatling Gun') && dist(e,start)<19)continue;
     const producer=e.building && ['Barracks','Wolves Den','Workshop','Advanced Workshop','Mill','Dragons Lair'].includes(e.type);
     if(producer || !e.building && e.type!=='Worker' && e.damage>0){
       lead.reveal ?? (lead.reveal={type:e.type,time:now});
@@ -29155,7 +29202,7 @@ function mobileSurvey(group,lead,start){
     }
   }
   // A report cancels every outstanding route, including the other flank.
-  if(!lead.surveyed || lead.reveal || lead.end || !u){
+  if(lead.reveal || lead.expansion || (!seekingMill && (!lead.surveyed || lead.end || !u || lead.workshopAt!=null))){
     for(const job of Object.values(jobs))if(job.mobile)job.end ?? (job.end=now);
     return !lead.end && u || undefined;
   }
@@ -29180,6 +29227,7 @@ function mobileSurvey(group,lead,start){
     const uid=id(v),here=pos(v);
     let job=jobs[uid];
     if(job?.end)continue;
+    if(job && seekingMill)job.millSearch=true;
     if(job){
       const d=dist(here,job.check);
       if(d<job.best-1){job.best=d;job.progress=now;}
@@ -29201,9 +29249,9 @@ function mobileSurvey(group,lead,start){
     let check;
     const site=options.find(q=>(check=reachableFrom(v,q.x,q.y,true)));
     if(!site){if(job)job.end=now;continue;}
-    jobs[uid]={kind,id:uid,stage:'check',mobile:true,site,check,since:now,best:Infinity,progress:now};
+    jobs[uid]={kind,id:uid,stage:'check',mobile:true,millSearch:seekingMill,site,check,since:now,best:Infinity,progress:now};
   }
-  return u;
+  return !lead.end && u || undefined;
 }
 
 // The first survey hands off to the same unit for any unresolved opening.
@@ -29329,9 +29377,15 @@ function openingScoutStep(job,u,enemies,structures,tick,issue){
   }
   const here=pos(u);
   if(job.mobile && sweep){
-    const contact=structures.find(b=>['dragonslair','mill','barracks','wolvesden','workshop','advancedworkshop'].includes(b.getTypeId())) ||
-      enemies.find(e=>e.getTypeId()!=='worker' && e.getEffectiveValue('dmg')>0);
+    const explained=b=>job.millSearch && ['workshop','gatlinggun'].includes(b.getTypeId()) &&
+      dist(pos(b),S.openingScout.main)<24;
+    const contact=structures.find(b=>!explained(b)&&['dragonslair','mill','barracks','wolvesden','workshop','advancedworkshop'].includes(b.getTypeId())) ||
+      enemies.find(e=>!explained(e)&&e.getTypeId()!=='worker' && e.getEffectiveValue('dmg')>0);
     if(contact){
+      // A fast scout can leave vision between economy updates. Preserve
+      // the same evidence as observeAir before releasing both scouts.
+      if(contact.getTypeId()==='mill')S.millUntil=tick/20+90;
+      if(contact.getTypeId()==='gyrocraft')S.gyrosSeen=tick/20;
       S.openingScout.reveal ?? (S.openingScout.reveal={type:contact.getTypeName(),time:tick/20});
       for(const other of Object.values(S.forwardSearch))if(other.mobile)other.end ?? (other.end=tick/20);
       return false;
@@ -31160,12 +31214,12 @@ function beastShelterGun(plan,train){
       return;
     }
     const lines=bases.filter(b=>b.mine&&b.finished&&!b.remote).length;
-    const dragons=memory.filter(e=>e.type==='Dragon'&&!e.lastPositionCleared&&now-e.seen<60).length;
+    const threats=memory.filter(e=>(e.type==='Dragon'||e.type==='Gyrocraft')&&!e.lastPositionCleared&&now-e.seen<60).length;
     const queued=done('Advanced Workshop').filter(s=>s.getUnitTypeNameInProductionQueAt(1)==='Ballista').length;
     // The lift can carry both guns away. Leave one fixed battery
     // behind when the economy can also fund the next Castle.
     const reserve=ships.length && lines>=2 && budget>=cost('castle')+cost('ballista') ? 3 : 0;
-    if(ready+queued>=Math.max(reserve,beastShelterTarget(lines,dragons)))return;
+    if(ready+queued>=Math.max(reserve,beastShelterTarget(lines,threats)))return;
   }
   if(!train(shop,'Ballista','Construct Ballista')&&!plan.gunReady&&
      supply+scope.getTypeFieldValue('ballista','supply')<=Math.min(cap,capacity))

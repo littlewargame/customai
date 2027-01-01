@@ -3,6 +3,7 @@
         "name": "Beginner Bot",
         "src": "BeginnerBot.js",
         "creator": "DeathStroke",
+        "version": 1,
         "quip": "I'm still learning too. Go easy on me!",
         "portrait": "worker"
     },
@@ -10,6 +11,7 @@
         "name": "Malfizars AI",
         "src": "BrutalDefault.js",
         "creator": "BrutalityWarlord (Malfizar)",
+        "version": 1,
         "quip": "Jack of all trades, master of nothing",
         "portrait": "mage"
     },
@@ -17,6 +19,7 @@
         "name": "Hurricane AI",
         "src": "Hurricane.js",
         "creator": "Mr MeowMeow",
+        "version": 1,
         "quip": "Blink and you miss me. Whoosh!",
         "portrait": "gyrocopter"
     },
@@ -24,6 +27,7 @@
         "name": "Death AI",
         "src": "Death.js",
         "creator": "DeathStroke",
+        "version": 1,
         "quip": "Awoooo! Hear that? My wolves are coming.",
         "portrait": "wolf"
     },
@@ -31,12 +35,14 @@
         "name": "Campaign AI",
         "src": "CampaignAI.js",
         "creator": "tommy-couzens",
+        "version": 1,
         "ranked": false
     },
     {
         "name": "Ranger Bot",
         "src": "RangerBot.js",
         "creator": "RTSBotDev",
+        "version": 1,
         "quip": "I'll keep my distance... and keep shooting.",
         "portrait": "rifleman"
     },
@@ -44,6 +50,7 @@
         "name": "Slammer Bot",
         "src": "SlammerBot.js",
         "creator": "Aicy",
+        "version": 1,
         "quip": "Barracks, barracks, barracks... CHARGE!",
         "portrait": "soldier"
     },
@@ -51,6 +58,7 @@
         "name": "Death V2",
         "src": "DeathV2.js",
         "creator": "DeathStroke",
+        "version": 1,
         "quip": "Back again, with bigger wolves.",
         "portrait": "werewolf"
     },
@@ -58,6 +66,7 @@
         "name": "Venibot",
         "src": "Venibot.js",
         "creator": "veni",
+        "version": 61,
         "quip": "Lets play a macro game",
         "portrait": "knight"
     }

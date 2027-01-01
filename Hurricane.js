@@ -1991,7 +1991,8 @@ class Us {
                         if(minesAndWorkers[0].numWorkers >= ratio){
                             //If the ratio is about good, go to the closest mine.
                             let closeMines = [];
-                            let nearestCastle = getClosestTo(possibles, {x: worker.getX(), y: worker.getY()});
+                            //A mine can count as ours from up to 15 away, so no castle may be within 12 of one
+                            let nearestCastle = getClosestTo(possibles.length > 0 ? possibles : myBuilds["CastleAndFortresses"], {x: worker.getX(), y: worker.getY()});
                             let nearestMine = getClosestTo(mines, {x: nearestCastle.getX(), y: nearestCastle.getY()}); 
                             let nearestDist = distanceFormula(nearestCastle.getX() + 1.5, nearestCastle.getY() + 1.5, nearestMine.getX() + 1, nearestMine.getY() + 1);
                             mines.forEach(function(mine){

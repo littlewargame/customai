@@ -58,4 +58,6 @@ A map can set a computer slot's `ai` to any name in `manifest.json`. That AI is 
 
 ## Publishing
 
-Add the file, and an entry in `manifest.json`: `{ "name": "...", "src": "File.js", "creator": "..." }`. A `"quip"` and a `"portrait"` are optional and only change how the game shows it (see the README). The `name` is what players and map files see, so don't rename it later: maps that pinned the old name stop finding it. The game loads `main`'s latest commit, so merging puts it live straight away.
+Add the file, and an entry in `manifest.json`: `{ "name": "...", "src": "File.js", "creator": "...", "version": 1 }`. A `"quip"` and a `"portrait"` are optional and only change how the game shows it (see the README). The `name` is what players and map files see, so don't rename it later: maps that pinned the old name stop finding it. The game loads `main`'s latest commit, so merging puts it live straight away.
+
+Raise `"version"` by one with any change to the AI's file, and never lower it; `node scripts/check-ai-versions.js` checks this against `origin/main`.

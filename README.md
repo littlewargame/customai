@@ -34,12 +34,18 @@ To use it, open the map editor's Settings, Player Settings, make a slot a comput
 
 An AI is a plain JavaScript file whose body runs about once a second with a `scope` object, documented in the [AI API docs](https://littlewargame.com/play/AI_docs.html). To try one, start a singleplayer game, click Options, Load Custom AI, and pick it for a CPU player.
 
-To publish it, add the file and a line in `manifest.json` (`name`, `src`, `creator`) and open a pull request. Add `"ranked": false` to keep it out of ranked, where it would otherwise be offered as a CPU opponent.
+To publish it, add the file and a line in `manifest.json` (`name`, `src`, `creator`, `"version": 1`) and open a pull request. Add `"ranked": false` to keep it out of ranked, where it would otherwise be offered as a CPU opponent.
 
 Two more fields are optional. Both show where the game lists the CPUs for a new player to pick from:
 
 - `"quip"`: a line the CPU says when it is picked, such as `"Blink and you miss me. Whoosh!"`. Keep it to one line of 80 characters or fewer, as the game cuts a longer one.
 - `"portrait"`: the unit the CPU is shown as. One of `archer`, `gyrocopter`, `knight`, `mage`, `rifleman`, `skeleton`, `soldier`, `werewolf`, `wolf` or `worker`. Without one, or with any other name, it is shown as a skeleton.
+
+### Versions
+
+`"version"` is a whole number. The game keeps a leaderboard per CPU, such as on a "Beat Venibot" challenge map, and starts a fresh one when that CPU's version goes up. Raise your AI's version when a change makes it play differently, so old results aren't mixed with new ones. Leave it alone for changes that don't, such as comments or tidying, and when only another AI changes. An entry without a version counts as 1.
+
+`node scripts/check-ai-versions.js` lists every AI whose file changed since `origin/main` without its version going up, and any entry whose version isn't a whole number. Run it before opening a pull request.
 
 ### The same choices on every computer
 

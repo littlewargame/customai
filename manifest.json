@@ -66,7 +66,7 @@
         "name": "Venibot",
         "src": "Venibot.js",
         "creator": "veni",
-        "version": 61,
+        "version": 63,
         "quip": "Lets play a macro game",
         "portrait": "knight"
     }

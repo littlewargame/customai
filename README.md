@@ -43,9 +43,9 @@ Two more fields are optional. Both show where the game lists the CPUs for a new 
 
 ### Versions
 
-`"version"` is a whole number. The game keeps a leaderboard per CPU, such as on a "Beat Venibot" challenge map, and starts a fresh one when that CPU's version goes up. Raise your AI's version when a change makes it play differently, so old results aren't mixed with new ones. Leave it alone for changes that don't, such as comments or tidying, and when only another AI changes. An entry without a version counts as 1.
+`"version"` is a whole number. LittleWarGame is adding leaderboards for Beat-the-CPU challenges, such as a "Beat Venibot" map, and will keep one per CPU version, so a new version starts a fresh leaderboard. Raise your AI's version whenever you change its file, even for comments or tidying, so old results aren't mixed with new ones. Never lower it. Leave it alone when only another AI changes. An entry without a version counts as 1.
 
-`node scripts/check-ai-versions.js` lists every AI whose file changed since `origin/main` without its version going up, and any entry whose version isn't a whole number. Run it before opening a pull request.
+`node scripts/check-ai-versions.js` lists every AI whose file changed since `origin/main` without its version going up, any whose version went down, and any entry whose version isn't a whole number. Run it before opening a pull request.
 
 ### The same choices on every computer
 
